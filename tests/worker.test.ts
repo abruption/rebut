@@ -2,12 +2,13 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { inputHash } from "../src/contracts.js";
+import { GEMINI_PROFILE_HEADER, inputHash } from "../src/contracts.js";
 import { Ledger } from "../src/ledger.js";
 let mf: Miniflare,
   calls = 0;
 let malformedProviderBody = false;
 let anthropicCalls = 0;
+let geminiCalls = 0;
 const token = "synthetic-test-token-not-a-secret";
 const recoveryToken = "synthetic-recovery-token-not-a-secret";
 const otherToken = "synthetic-other-token-not-a-secret";
@@ -46,11 +47,37 @@ beforeAll(async () => {
             }),
             OPENAI_API_KEY: "fake",
             ANTHROPIC_API_KEY: "fake-anthropic",
+            GEMINI_API_KEY: "fake-gemini",
             ADMIN_TOKEN_SHA256: createHash("sha256")
               .update("synthetic-admin-token-not-a-secret")
               .digest("hex"),
           },
           outboundService: async (req) => {
+            if (req.url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent") {
+              geminiCalls++;
+              expect(req.headers.get("x-goog-api-key")).toBe("fake-gemini");
+              expect(req.headers.get("authorization")).toBeNull();
+              const body = (await req.json()) as {
+                contents: Array<{ parts: Array<{ text: string }> }>;
+              };
+              const material = JSON.parse(body.contents[0]!.parts[0]!.text);
+              const candidatesTokenCount =
+                material.requirements === "Synthetic Gemini overage" ? 4000 : 20;
+              return Response.json({
+                modelVersion: "gemini-4-neon",
+                usageMetadata: {
+                  promptTokenCount: 100, candidatesTokenCount, thoughtsTokenCount: 10,
+                  totalTokenCount: 110 + candidatesTokenCount,
+                },
+                candidates: [{
+                  finishReason: "STOP",
+                  content: { role: "model", parts: [{ text: JSON.stringify({
+                    summary: "Synthetic Gemini Worker review",
+                    findings: [], additional_evidence: [],
+                  }) }] },
+                }],
+              });
+            }
             if (req.url === "https://api.anthropic.com/v1/messages") {
               anthropicCalls++;
               expect(req.headers.get("x-api-key")).toBe("fake-anthropic");
@@ -332,6 +359,7 @@ async function profileHttp(
   method = "GET",
   body?: unknown,
   bearer = token,
+  supportsGemini = false,
 ) {
   return mf.dispatchFetch("http://127.0.0.1" + path, {
     method,
@@ -339,6 +367,7 @@ async function profileHttp(
       Host: "127.0.0.1",
       Authorization: `Bearer ${bearer}`,
       "content-type": "application/json",
+      ...(supportsGemini ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -1030,3 +1059,129 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
     await overrideWorker.dispose();
   }
 }, 20000);
+
+it("advertises Gemini only to capable clients and protects active profiles from legacy writes", async () => {
+  const profile = {
+    provider: "gemini",
+    model: "gemini-4-neon",
+    reasoning: "low",
+    maxOutputTokens: 1024,
+    inputMicrousdPerMillion: 3_000_000,
+    outputMicrousdPerMillion: 15_000_000,
+    priceVersion: "fixture-rates",
+  };
+  const id = "gemini-neon";
+  const path = "/admin/profiles/" + id;
+  const body = { expected_revision: 0, profile };
+  expect((await profileHttp(path, "PUT", body, adminToken)).status).toBe(409);
+  expect((await profileHttp(path, "PUT", body, token, true)).status).toBe(401);
+  expect((await profileHttp(path, "PUT", body, adminToken, true)).status).toBe(200);
+
+  const legacy = await profileHttp("/profiles");
+  const capable = await profileHttp("/profiles", "GET", undefined, token, true);
+  expect((await legacy.json() as any).profiles.some((row: any) => row.id === id)).toBe(false);
+  expect((await capable.json() as any).profiles).toContainEqual({
+    id, revision: 1, enabled: true, profile,
+  });
+  expect((await profileHttp(path, "DELETE", { expected_revision: 1 }, adminToken)).status).toBe(409);
+  expect((await profileHttp(path, "PUT", {
+    expected_revision: 1, profile: cfg.profiles["astra-medium"],
+  }, adminToken)).status).toBe(409);
+  const input = {
+    schema_version: 2 as const,
+    provider: "gemini" as const,
+    task_kind: "code" as const,
+    requirements: "Synthetic Gemini review",
+    files: [{ path: "fixture.ts", start_line: 1, content: "return 1;" }],
+    diff: "",
+    request_id: "gemini-worker-fixture",
+    profile: id,
+    input_sha256: "",
+  };
+  input.input_sha256 = await inputHash(input);
+  const before = geminiCalls;
+  for (const replay of [false, true]) {
+    const result = JSON.parse((await decode(await rpc("tools/call", {
+      name: "review", arguments: input,
+    }))).result.content[0].text);
+    expect(result).toMatchObject({
+      status: "completed", requested_provider: "gemini",
+      usage: { output_tokens: 30, reasoning_tokens: 10 },
+      result_replay_available: false,
+    });
+    expect(Boolean(result.review)).toBe(!replay);
+  }
+  expect(geminiCalls).toBe(before + 1);
+  const over = {
+    ...input, request_id: "gemini-worker-overage", requirements: "Synthetic Gemini overage",
+  };
+  over.input_sha256 = await inputHash(over);
+  for (const replay of [false, true]) {
+    const result = JSON.parse((await decode(await rpc("tools/call", {
+      name: "review", arguments: over,
+    }))).result.content[0].text);
+    expect(result).toMatchObject({
+      status: "invalid_output",
+      invalid_output_reason: "usage_over_cap",
+      estimated_cost_microusd: 60_450,
+      result_replay_available: false,
+    });
+    expect(result.review).toBeUndefined();
+    expect(geminiCalls).toBe(before + 2);
+    if (!replay) {
+      const ledger = new Ledger(await mf.getD1Database("DB"));
+      const row = await ledger.get("test", over.request_id);
+      expect(row?.state).toBe("invalid_output");
+      expect(row?.charged_microusd).toBe(60_450);
+      expect(row?.reserved_microusd).toBeLessThan(60_450);
+    }
+  }
+  expect((await profileHttp(path, "DELETE", { expected_revision: 1 }, adminToken, true)).status).toBe(200);
+});
+
+it("keeps legacy profile reads available and allows a capable client to repair a stale Gemini row", async () => {
+  const id = "gemini-expired-price-fixture";
+  const valid = {
+    provider: "gemini", model: "gemini-4-neon", reasoning: "low",
+    maxOutputTokens: 1024, inputMicrousdPerMillion: 3_000_000,
+    outputMicrousdPerMillion: 15_000_000, priceVersion: "new-rates",
+  };
+  const stale = { ...valid, outputMicrousdPerMillion: 14_999_999, priceVersion: "old-rates" };
+  const db = await mf.getD1Database("DB");
+  await db.prepare("INSERT INTO review_profiles VALUES (?, ?, ?, ?)")
+    .bind(id, 4, JSON.stringify(stale), "2026-11-30").run();
+  const legacy = await profileHttp("/profiles");
+  expect(legacy.status).toBe(200);
+  const legacyProfiles = (await legacy.json() as any).profiles;
+  expect(legacyProfiles).toContainEqual(expect.objectContaining({ id: "astra-medium", enabled: true }));
+  expect(legacyProfiles.some((record: any) => record.id === id)).toBe(false);
+  const capable = await profileHttp("/profiles", "GET", undefined, token, true);
+  expect(capable.status).toBe(200);
+  expect((await capable.json() as any).profiles).toContainEqual({
+    id, revision: 4, enabled: false, profile: stale,
+  });
+  const path = "/admin/profiles/" + id;
+  expect((await profileHttp(path, "DELETE", { expected_revision: 4 }, adminToken)).status).toBe(409);
+  expect((await profileHttp(path, "PUT", {
+    expected_revision: 4, profile: cfg.profiles["astra-medium"],
+  }, adminToken)).status).toBe(409);
+  const bundle = {
+    schema_version: 2 as const, provider: "gemini" as const, profile: id,
+    request_id: "stale-gemini-must-not-run", task_kind: "code" as const,
+    requirements: "Synthetic stale profile", diff: "", input_sha256: "",
+    files: [{ path: "fixture.ts", start_line: 1, content: "return 1;" }],
+  };
+  bundle.input_sha256 = await inputHash(bundle);
+  const before = geminiCalls;
+  const result = JSON.parse((await decode(await rpc("tools/call", {
+    name: "review", arguments: bundle,
+  }))).result.content[0].text);
+  expect(result).toEqual({ status: "profile_not_allowed" });
+  expect(geminiCalls).toBe(before);
+  expect(await new Ledger(db).get("test", bundle.request_id)).toBeNull();
+  expect((await profileHttp(path, "PUT", { expected_revision: 4, profile: stale }, adminToken, true)).status).toBe(400);
+  const repaired = await profileHttp(path, "PUT", { expected_revision: 4, profile: valid }, adminToken, true);
+  expect(repaired.status).toBe(200);
+  expect((await repaired.json() as any).record).toEqual({ id, revision: 5, enabled: true, profile: valid });
+  expect((await profileHttp(path, "DELETE", { expected_revision: 5 }, adminToken, true)).status).toBe(200);
+});

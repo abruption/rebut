@@ -146,6 +146,7 @@ it.each(["openai", "anthropic"] as const)(
       const selected = { ...(await input(provider, extended)), files: [file] };
       selected.input_sha256 = await inputHash(selected);
       const body = buildReviewBody(selected, active);
+      if (!("input" in body || "messages" in body)) throw Error("Expected a legacy provider body");
       const material = JSON.parse(
         "input" in body ? body.input : body.messages[0]!.content,
       );
@@ -259,6 +260,7 @@ it.each(["openai", "anthropic"] as const)(
     selected.input_sha256 = await inputHash(selected);
     expect(ReviewInputSchema.safeParse(selected).success).toBe(true);
     const body = buildReviewBody(selected, profile(provider));
+    if (!("input" in body || "messages" in body)) throw Error("Expected a legacy provider body");
     const material = JSON.parse(
       "input" in body ? body.input : body.messages[0]!.content,
     );

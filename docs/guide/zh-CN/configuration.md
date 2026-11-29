@@ -67,6 +67,20 @@ rebut profile remove PROFILE_ID --if-revision N
 
 在本地模式和 Worker 模式下，GPT-6.2 Astra 和 Claude Fable 5.2 的输出上限最高可设为 50,000 个 token。CLI 可使用 `--max-output-tokens 50000`。配置 Fable 时请同时指定 `--provider anthropic`。将 Worker 配置档的输出上限提高到超过 16,384 个 token 前，请先更新使用该 Worker 的 CLI。
 
+## Gemini Developer API
+
+创建 Gemini 配置档后，用 `rebut set profile gemini-neon` 选择，或在收集审查材料时使用 `rebut collect --profile gemini-neon …`。现有默认配置档继续使用原服务商。开发可使用 Gemini 4 Hydrogen（`gemini-4-hydrogen`），实际审查可使用 Gemini 4 Neon（`gemini-4-neon`）。支持 `low`、`medium` 和 `high` 三种思考级别。
+
+```sh
+rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
+```
+
+配置前请核对最新[标准价格](https://aistudio.google.com/docs/pricing)。截至 2026 年 11 月，每百万 token 的最低输入和输出单价为 Hydrogen $1.50/$7.50，Neon $3/$15。输出上限包括思考 token。Rebut 按完整输入单价计入已缓存输入，并应用现有的请求数、支出和并发上限。这些上限用于 Rebut 在发送请求前预留费用。请求已结束且核实的用量超出输出上限或预留费用时，按报告的费用结算，并返回 `invalid_output` 和 `usage_over_cap`。响应不明确时保留预留费用和并发槽位。Google 结算和自动充值在 Google 管理。
+
+本地模式下，先运行 `rebut set provider gemini`，再用 `rebut set api-key` 将密钥存入 Keychain，或用 `rebut set vaultwarden-api-key-item NAME` 指定 Vaultwarden 条目。默认条目名为 `Rebut — Gemini API Key`。环境变量模式使用 `REBUT_GEMINI_API_KEY`。更改传递的密钥环境变量后，请重新注册本地 MCP 宿主。Worker 模式下，将密钥存入 Worker 的 `GEMINI_API_KEY` Secret，宿主继续使用原有的 Worker 访问令牌。
+
+选择 Gemini 配置档前，请升级 Worker 和客户端。旧版远程客户端仍可看到原有的 OpenAI 和 Anthropic 配置档。不符合当前模型或价格政策的 Gemini 配置档在新版列表中显示为停用，可按当前修订号更新或移除。回退 Worker 或本地 CLI 前，请用新版 CLI 停用 Gemini 配置档并更改已保存的 Gemini 选项，同时清理初始配置或用户设置中残留的 Gemini 条目。
+
 ## 预算
 
 | 项目           | 默认值 | 本地命令                             |

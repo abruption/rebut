@@ -67,6 +67,20 @@ rebut profile remove PROFILE_ID --if-revision N
 
 로컬과 Worker 모두 GPT-6.2 Astra와 Claude Fable 5.2 프로필의 출력 상한을 최대 50,000토큰까지 설정할 수 있습니다. CLI에서는 `--max-output-tokens 50000`을 사용하고, Fable에는 `--provider anthropic`을 함께 지정하세요. Worker 프로필의 출력 상한을 16,384토큰보다 높이기 전에 해당 Worker를 쓰는 CLI를 갱신하세요.
 
+## Gemini Developer API
+
+Gemini 프로필을 만들고 `rebut set profile gemini-neon`으로 지정하거나 번들을 수집할 때 `rebut collect --profile gemini-neon …`을 사용하세요. 기존 기본 프로필의 공급자는 유지됩니다. 개발에는 Gemini 4 Hydrogen(`gemini-4-hydrogen`), 실제 리뷰에는 Gemini 4 Neon(`gemini-4-neon`)을 사용할 수 있습니다. 추론 수준은 `low`, `medium`, `high`를 지원합니다.
+
+```sh
+rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
+```
+
+프로필을 설정하기 전에 최신 [표준 요금](https://aistudio.google.com/docs/pricing)을 확인하세요. 2026년 11월 기준으로 입력·출력 100만 토큰당 최소 단가는 Hydrogen $1.50/$7.50, Neon $3/$15입니다. 출력 상한에 사고 토큰이 포함됩니다. Rebut은 캐시된 입력에도 입력 단가를 적용해 사용량을 계산하고, 기존 요청 수·지출·동시 실행 한도를 적용합니다. 이 한도는 Rebut의 요청 전 예약에 적용됩니다. 종료된 응답의 검증된 사용량이 출력 상한이나 예약액을 넘으면 보고된 비용을 정산하고 `invalid_output`와 `usage_over_cap`을 반환합니다. 응답이 불확실하면 예약액과 동시 실행 슬롯을 유지합니다. Google 결제와 자동 충전은 Google에서 관리합니다.
+
+로컬 모드에서는 `rebut set provider gemini`로 공급자를 선택한 뒤 `rebut set api-key`로 Keychain에 저장하거나 `rebut set vaultwarden-api-key-item NAME`으로 Vaultwarden 항목을 지정하세요. 기본 항목은 `Rebut — Gemini API Key`입니다. 환경변수 방식에서는 `REBUT_GEMINI_API_KEY`를 사용합니다. 전달하는 키 변수가 바뀌면 로컬 MCP 호스트를 다시 등록하세요. Worker 모드에서는 Worker의 `GEMINI_API_KEY` 비밀에 키를 넣고, 호스트에서는 기존 Worker 접속 토큰을 사용합니다.
+
+Gemini 프로필을 선택하기 전에 Worker와 클라이언트를 업데이트하세요. 구버전 원격 클라이언트에는 기존 OpenAI와 Anthropic 프로필이 표시됩니다. 현재 모델·요금 정책을 충족하지 않는 Gemini 프로필은 새 CLI 목록에 비활성 상태로 표시됩니다. 현재 리비전으로 수정하거나 삭제할 수 있습니다. Worker나 로컬 CLI를 이전 버전으로 되돌리기 전에 새 CLI에서 Gemini 프로필을 비활성화하고 저장된 Gemini 선택을 바꾸세요. 초기 프로필 설정이나 사용자 설정에 남은 Gemini 항목도 정리하세요.
+
 ## 예산
 
 | 항목             | 기본값 | 로컬 변경 명령                      |

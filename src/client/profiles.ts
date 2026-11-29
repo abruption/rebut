@@ -1,6 +1,9 @@
 import { z } from "zod";
-import { ProfileSchema } from "../config.js";
-import { profileProvider, type Provider, type Profile } from "../contracts.js";
+import { ProfileSchema, StoredProfileSchema } from "../config.js";
+import {
+  defaultReviewProfile, GEMINI_PROFILE_HEADER, profileProvider, ProviderSchema,
+  type Provider, type Profile,
+} from "../contracts.js";
 import { validateEndpoint, type RemoteOptions } from "./connection.js";
 
 export interface ProfileRecord {
@@ -16,7 +19,7 @@ const RecordSchema = z
     id: Id,
     revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     enabled: z.boolean(),
-    profile: ProfileSchema.optional(),
+    profile: StoredProfileSchema.optional(),
   })
   .refine((record) => !record.enabled || record.profile !== undefined);
 const ListSchema = z
@@ -40,6 +43,7 @@ const SAFE_ERRORS = new Set([
   "Model and reasoning must match exactly one enabled profile; select an explicit profile.",
   "Default astra-medium profile is unavailable; select a profile.",
   "Default claude-medium profile is unavailable; select a profile.",
+  "Select an explicit Gemini profile.",
   "Expected a whole number.",
   "Expected a bounded whole number.",
   "Price requires decimal USD with at most six fractional digits.",
@@ -92,6 +96,7 @@ async function request(
           method,
           headers: {
             Authorization: `Bearer ${token}`,
+            ...(!isBudget ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
             ...(body ? { "Content-Type": "application/json" } : {}),
           },
           body: body ? JSON.stringify(body) : undefined,
@@ -208,8 +213,8 @@ export function resolveProfile(
       );
     return matches[0]!.id;
   }
-  const fallback =
-    prefs.provider === "anthropic" ? "claude-medium" : "astra-medium";
+  const fallback = defaultReviewProfile(prefs.provider);
+  if (!fallback) throw new Error("Select an explicit Gemini profile.");
   if (!enabled.some((record) => record.id === fallback))
     throw new Error(
       `Default ${fallback} profile is unavailable; select a profile.`,
@@ -308,16 +313,13 @@ export async function profileCommand(
           }));
   let profile: Profile | undefined;
   if (command === "set") {
-    const explicitProvider = flags.get("--provider");
-    if (
-      explicitProvider !== undefined &&
-      explicitProvider !== "openai" &&
-      explicitProvider !== "anthropic"
-    )
+    const explicit = ProviderSchema.optional().safeParse(flags.get("--provider"));
+    if (!explicit.success)
       throw new Error("Invalid profile configuration.");
+    const explicitProvider = explicit.data;
     // Validate every supplied field before any credential or metadata request.
     const base = ProfileSchema.safeParse({
-      ...(explicitProvider === "anthropic"
+      ...(explicitProvider && explicitProvider !== "openai"
         ? { provider: explicitProvider }
         : {}),
       model: required("--model"),
@@ -332,14 +334,16 @@ export async function profileCommand(
       explicitProvider === undefined
         ? (await records()).find((record) => record.id === id)
         : undefined;
-    const provider =
-      explicitProvider ??
-      (previous?.enabled && previous.profile
+    // A policy-disabled Gemini record keeps its provider so it can be repaired.
+    const previousProvider =
+      previous?.profile &&
+      (previous.enabled || previous.profile.provider === "gemini")
         ? profileProvider(previous.profile)
-        : "openai");
+        : undefined;
+    const provider = explicitProvider ?? previousProvider ?? "openai";
     const parsed = ProfileSchema.safeParse({
       ...base.data,
-      ...(provider === "anthropic" ? { provider } : {}),
+      ...(provider !== "openai" ? { provider } : {}),
     });
     if (!parsed.success) throw new Error("Invalid profile configuration.");
     profile = parsed.data;

@@ -1094,3 +1094,100 @@ it("binds output selection to the request and preserves it across pair dispatch 
       await server.close();
     }
   }));
+
+it("rejects a Gemini provider mismatch before requesting any key or budget reservation", async () =>
+  fixture(async (directory) => {
+    const fetcher = successfulFetch();
+    const loadApiKey = vi.fn(async () => key);
+    const runtime = await openLocalRuntime(settings(), { directory, fetcher, loadApiKey });
+    try {
+      await runtime.profiles.set("gemini-dev", {
+        provider: "gemini", model: "gemini-4-hydrogen", reasoning: "low",
+        maxOutputTokens: 1024, inputMicrousdPerMillion: 1_500_000,
+        outputMicrousdPerMillion: 7_500_000, priceVersion: "fixture-rates",
+      }, 0);
+      const legacy = { ...(await input("gemini-legacy-pin")), profile: "gemini-dev" };
+      const wrong = {
+        ...(await input("gemini-wrong-pin")), schema_version: 2 as const,
+        provider: "anthropic" as const, profile: "gemini-dev",
+      };
+      for (const bundle of [legacy, wrong]) {
+        bundle.input_sha256 = await inputHash(bundle);
+        expect(await runtime.review(bundle)).toMatchObject({
+          status: "provider_mismatch", profile_provider: "gemini",
+        });
+        expect(row(runtime.path, bundle.request_id)).toBeUndefined();
+      }
+      expect(loadApiKey).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
+  }));
+
+it.each([
+  { candidatesTokenCount: 900, inconsistent: false, expectedCost: 17_400, aboveReservation: false },
+  { candidatesTokenCount: 4000, inconsistent: false, expectedCost: 63_900, aboveReservation: true },
+  { candidatesTokenCount: 900, inconsistent: true, expectedCost: 0, aboveReservation: false },
+])(
+  "settles Gemini overages when verified and holds uncertain requests (%j)",
+  async ({ candidatesTokenCount, inconsistent, expectedCost, aboveReservation }) => fixture(async (directory) => {
+    const openai = successfulFetch();
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url, options) => {
+      if (!String(url).startsWith("https://generativelanguage.googleapis.com/"))
+        return openai(url, options);
+      return Response.json({
+        modelVersion: "gemini-4-neon",
+        usageMetadata: {
+          promptTokenCount: inconsistent ? 0 : 300,
+          candidatesTokenCount,
+          thoughtsTokenCount: 200,
+          totalTokenCount: (inconsistent ? 0 : 300) + candidatesTokenCount + 200,
+        },
+        candidates: [{
+          finishReason: "MAX_TOKENS",
+        }],
+      });
+    });
+    const configured = settings();
+    configured.localLimits = { ...DEFAULT_LOCAL_LIMITS, maxConcurrent: 1 };
+    const runtime = await openLocalRuntime(configured, {
+      directory, fetcher, loadApiKey: async () => key,
+    });
+    try {
+      await runtime.profiles.set("gemini-neon", {
+        provider: "gemini", model: "gemini-4-neon", reasoning: "low",
+        maxOutputTokens: 1024, inputMicrousdPerMillion: 3_000_000,
+        outputMicrousdPerMillion: 15_000_000, priceVersion: "fixture-rates",
+      }, 0);
+      const bundle = { ...(await input("gemini-overage")), schema_version: 2 as const,
+        provider: "gemini" as const, profile: "gemini-neon" };
+      bundle.input_sha256 = await inputHash(bundle);
+      const first = await runtime.review(bundle);
+      const stored = row(runtime.path, bundle.request_id);
+      expect(stored.reserved_microusd > expectedCost).toBe(!aboveReservation);
+      if (inconsistent) {
+        expect(first).toMatchObject({ status: "unknown", unknown_reason: "usage_invalid" });
+        expect(stored.charged_microusd).toBe(stored.reserved_microusd);
+      } else {
+        expect(first).toMatchObject({
+          status: "invalid_output", invalid_output_reason: "usage_over_cap",
+          estimated_cost_microusd: expectedCost,
+        });
+        expect(stored.charged_microusd).toBe(expectedCost);
+      }
+      expect(first).not.toHaveProperty("review", expect.anything());
+      const budget = await runtime.budget();
+      expect(budget.monthly_accounted_microusd).toBe(stored.charged_microusd);
+      expect(budget.unresolved_slots).toBe(inconsistent ? 1 : 0);
+      expect(await runtime.review(bundle)).toMatchObject({ status: stored.state, result_replay_available: false });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(await runtime.review(await input("next-openai"))).toMatchObject({
+        status: inconsistent ? "limit_exceeded" : "completed",
+      });
+      expect(openai).toHaveBeenCalledTimes(inconsistent ? 0 : 1);
+    } finally {
+      await runtime.close();
+    }
+  }),
+);

@@ -476,3 +476,31 @@ it("does not inherit a disabled record's retained provider on local or remote mu
   await profileCommand(setArgs(previous.id), f.deps);
   expect(f.records.get(previous.id)?.profile?.provider).toBeUndefined();
 });
+
+it("reads a policy-disabled Gemini profile and preserves its provider when repairing rates", async () => {
+  const f = await fixture();
+  const profile = {
+    provider: "gemini" as const,
+    model: "gemini-4-neon",
+    reasoning: "low",
+    maxOutputTokens: 1024,
+    inputMicrousdPerMillion: 3_000_000,
+    outputMicrousdPerMillion: 14_999_999,
+    priceVersion: "old-rates",
+  };
+  const disabled = { id: "gemini-neon", revision: 7, enabled: false, profile };
+  f.records.set(disabled.id, disabled);
+  const listed = await listProfiles({ endpoint: f.endpoint, loadToken: f.deps.loadReviewToken });
+  expect(listed).toContainEqual(disabled);
+  expect(() => resolveProfile(listed, { profile: disabled.id })).toThrow("unavailable");
+  const repair = await profileCommand([
+    "set", disabled.id, "--model", profile.model, "--reasoning", profile.reasoning,
+    "--max-output-tokens", "1024", "--input-usd-per-million", "3",
+    "--output-usd-per-million", "15", "--price-version", "new-rates",
+  ], f.deps);
+  expect(repair).toMatchObject({
+    status: "updated",
+    record: { id: disabled.id, revision: 8, enabled: true, profile: { provider: "gemini" } },
+  });
+  expect(f.requests.at(-1)?.body).toMatchObject({ expected_revision: 7, profile: { provider: "gemini" } });
+});

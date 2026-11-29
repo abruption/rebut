@@ -208,15 +208,20 @@ export class Ledger {
     cost: number | undefined,
     metadata: object,
   ) {
-    // Missing usage keeps the full reservation. Never release uncertain billed execution.
+    // Uncertain execution keeps the reservation. Gemini also records verified overages.
     await this.db
       .prepare(
-        `UPDATE requests SET state=?,charged_microusd=COALESCE(?,reserved_microusd),metadata=?
+        `UPDATE requests SET state=?,charged_microusd=CASE WHEN ? THEN
+          MAX(reserved_microusd,COALESCE(?,0)) ELSE COALESCE(?,reserved_microusd) END,metadata=?
    WHERE principal=? AND request_id=? AND claim=? AND state='reserved'`,
       )
       .bind(
         state,
-        state === "unknown" ? null : (cost ?? null),
+        state === "unknown" ? 1 : 0,
+        "requested_provider" in metadata && metadata.requested_provider === "gemini"
+          ? (cost ?? null)
+          : null,
+        cost ?? null,
         JSON.stringify(metadata),
         principal,
         id,

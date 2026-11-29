@@ -1,6 +1,14 @@
 import { z } from "zod";
 
 export const MAX_INPUT_BYTES = 128_000;
+export const ProviderSchema = z.enum(["openai", "anthropic", "gemini"]);
+export type Provider = z.infer<typeof ProviderSchema>;
+export const GEMINI_PROFILE_HEADER = "x-rebut-supports-gemini";
+
+export function defaultReviewProfile(provider?: Provider): string | undefined {
+  if (provider === "gemini") return undefined;
+  return provider === "anthropic" ? "claude-medium" : "astra-medium";
+}
 export const safePath = (path: string): boolean =>
   path.length > 0 &&
   path.length <= 512 &&
@@ -25,8 +33,7 @@ export const ReviewInputSchema = z
       .describe(
         "Use 2 for new supplier-pinned bundles. Legacy 1 new requests are OpenAI only.",
       ),
-    provider: z
-      .enum(["openai", "anthropic"])
+    provider: ProviderSchema
       .optional()
       .describe(
         "Required and hash-pinned for schema_version 2. Legacy schema 1 new requests are OpenAI only.",
@@ -108,7 +115,7 @@ export function inputProvider(
   input: Pick<ReviewInput, "schema_version" | "provider">,
 ): Provider {
   if (input.schema_version === 1) return "openai";
-  if (input.provider !== "openai" && input.provider !== "anthropic")
+  if (!input.provider || !ProviderSchema.safeParse(input.provider).success)
     throw new Error("Provider pin required");
   return input.provider;
 }
@@ -152,10 +159,9 @@ export async function inputHash(
   ).join("");
 }
 
-export type Provider = "openai" | "anthropic";
 export function profileProvider(profile: { provider?: Provider }): Provider {
   const provider = profile.provider ?? "openai";
-  if (provider !== "openai" && provider !== "anthropic")
+  if (!ProviderSchema.safeParse(provider).success)
     throw new Error("Invalid provider");
   return provider;
 }
@@ -248,7 +254,8 @@ export type InvalidOutputReason =
   | "invalid_json"
   | "schema_mismatch"
   | "ungrounded_finding"
-  | "invalid_requirement_coverage";
+  | "invalid_requirement_coverage"
+  | "usage_over_cap";
 export type UnknownReason =
   | "review_execution_error"
   | "execution_aborted"

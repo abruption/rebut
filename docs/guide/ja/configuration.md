@@ -67,6 +67,20 @@ rebut profile remove PROFILE_ID --if-revision N
 
 ローカルと Worker のどちらでも、GPT-6.2 Astra と Claude Fable 5.2 のプロファイルで出力上限を最大 50,000 トークンに設定できます。CLI では `--max-output-tokens 50000` を使用し、Fable では `--provider anthropic` も指定します。Worker のプロファイルで出力上限を 16,384 トークンを超える値に引き上げる前に、その Worker を使う CLI を更新してください。
 
+## Gemini Developer API
+
+Gemini のプロファイルを作り、`rebut set profile gemini-neon` または `rebut collect --profile gemini-neon …` で選択します。既定のプロファイルのプロバイダーは維持されます。開発には Gemini 4 Hydrogen（`gemini-4-hydrogen`）、実際のレビューには Gemini 4 Neon（`gemini-4-neon`）を使えます。推論レベルは `low`、`medium`、`high` です。
+
+```sh
+rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
+```
+
+プロファイルを設定する前に最新の[標準料金](https://aistudio.google.com/docs/pricing)を確認してください。2026 年 11 月時点の 100 万トークンあたりの最低設定額は、入力・出力それぞれ Hydrogen が $1.50/$7.50、Neon が $3/$15 です。出力上限には思考トークンも含まれます。Rebut はキャッシュされた入力にも通常の入力単価を適用して計上し、従来のリクエスト数、支出、同時実行数の上限を適用します。上限は Rebut のリクエスト前の予約に適用されます。終了済みの応答で、確認済みの利用量が出力上限または予約額を超えた場合は、報告された費用を精算して `invalid_output` と `usage_over_cap` を返します。応答が不確かな場合は予約と同時実行枠を維持します。Google 側の請求と自動チャージは Google で管理します。
+
+ローカルモードでは、`rebut set provider gemini` の後に `rebut set api-key` で Keychain に保存するか、`rebut set vaultwarden-api-key-item NAME` で Vaultwarden の項目を指定します。既定の項目名は `Rebut — Gemini API Key` です。環境変数は `REBUT_GEMINI_API_KEY` を使います。渡す変数を変更した場合はローカル MCP ホストを登録し直してください。Worker モードでは Worker のシークレット `GEMINI_API_KEY` にキーを設定し、ホストでは従来の Worker アクセストークンを使います。
+
+Gemini のプロファイルを選択する前に Worker とクライアントを更新してください。旧版のリモートクライアントには従来の OpenAI と Anthropic のプロファイルが表示されます。現在のモデルや料金の条件を満たさない Gemini プロファイルは新版の一覧に無効と表示されます。現在のリビジョンを指定して更新または削除できます。Worker またはローカル CLI を旧版に戻す前に、新版の CLI で Gemini プロファイルを無効にし、保存された Gemini の選択を切り替えてください。シードやユーザー設定に残った Gemini の項目も整理してください。
+
 ## 予算
 
 | 項目                 | 既定  | ローカルコマンド                     |

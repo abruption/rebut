@@ -67,6 +67,20 @@ Changes affect future requests. Removal leaves an inactive tombstone without del
 
 In local and Worker modes, GPT-6.2 Astra and Claude Fable 5.2 profiles support up to 50,000 output tokens. Use `--max-output-tokens 50000` and include `--provider anthropic` for Fable. Upgrade the CLIs that use a Worker before raising one of its profiles above 16,384 tokens.
 
+## Gemini Developer API
+
+Create an explicit Gemini profile and select its ID with `rebut set profile gemini-neon` or `rebut collect --profile gemini-neon …`. Existing default profiles retain their providers. Use Gemini 4 Hydrogen (`gemini-4-hydrogen`) for development and Gemini 4 Neon (`gemini-4-neon`) for live review. Supported thinking levels are `low`, `medium`, and `high`.
+
+```sh
+rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
+```
+
+Check the current [standard rates](https://aistudio.google.com/docs/pricing) before setting a profile. As of November 2026, the minimum accepted input and output rates per million tokens are $1.50/$7.50 for Hydrogen and $3/$15 for Neon. The output cap includes thinking. Rebut counts cached input at the full input rate and applies the usual request, spending, and concurrency limits. These limits govern Rebut’s reservations. When a finished response has verified usage above the output cap or reserved amount, Rebut settles the reported cost and returns `invalid_output` with `usage_over_cap`. An uncertain response keeps its reservation and concurrency slot. Google billing and automatic reload are managed separately.
+
+For local mode, select `rebut set provider gemini` before saving the key to Keychain with `rebut set api-key` or configuring the Vaultwarden item with `rebut set vaultwarden-api-key-item NAME`. The default item is `Rebut — Gemini API Key`. In env mode, supply `REBUT_GEMINI_API_KEY`. Re-register a local MCP host after changing the forwarded key variable. In Worker mode, put the API key in the Worker's `GEMINI_API_KEY` secret and keep using the existing Worker access token on the host.
+
+Upgrade the Worker and clients before selecting a Gemini profile. Older remote clients still see the existing OpenAI and Anthropic profiles. Gemini profiles that fall outside the current model or pricing policy appear disabled in the updated profile list. You can update or remove them using their current revision. Before rolling back the Worker or local CLI, disable Gemini profiles through the updated CLI and switch any saved Gemini preferences. Remove any Gemini seed profiles or provider-specific settings before using an older version.
+
 ## Budgets
 
 | Setting                        | Default | Local command                       |
