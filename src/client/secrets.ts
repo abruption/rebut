@@ -6,7 +6,7 @@ import { providerEnvName, type Settings } from "./settings.js";
 const KEYCHAIN = String.raw`ObjC.import('Foundation');ObjC.import('Security');
 ObjC.bindFunction('SecItemCopyMatching',['int',['id','id*']]);ObjC.bindFunction('SecKeychainOpen',['int',['char*','id*']]);ObjC.bindFunction('SecKeychainGetStatus',['int',['id','unsigned int*']]);
 const input=JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile,$.NSUTF8StringEncoding)));
-if(input.service!=='com.abruption.rebut'||!['codex-mcp-bearer','codex-mcp-admin','openai-api-key','anthropic-api-key'].includes(input.account))throw Error('Invalid identity');
+if(input.service!=='com.abruption.rebut'||!['codex-mcp-bearer','codex-mcp-admin','openai-api-key','anthropic-api-key','gemini-api-key'].includes(input.account))throw Error('Invalid identity');
 const ref=Ref();let stage='open',status=$.SecKeychainOpen(ObjC.unwrap($.NSHomeDirectory())+'/Library/Keychains/login.keychain-db',ref),value=null;
 function attrs(){const q=$.NSMutableDictionary.alloc.init;q.setObjectForKey($('genp'),$('class'));q.setObjectForKey($(input.service),$('svce'));q.setObjectForKey($(input.account),$('acct'));return q;}
 if(status===0){stage='status';const flags=Ref();status=$.SecKeychainGetStatus(ref[0],flags);}
@@ -34,9 +34,7 @@ function keychain(
         service: "com.abruption.rebut",
         account:
           role === "provider"
-            ? provider === "anthropic"
-              ? "anthropic-api-key"
-              : "openai-api-key"
+            ? `${provider}-api-key`
             : role === "admin"
               ? "codex-mcp-admin"
               : "codex-mcp-bearer",
@@ -87,14 +85,16 @@ export async function loadToken(
   if (settings.secretStore === "keychain")
     return keychain("load", undefined, role, provider)!;
   const executable = process.env.REBUT_BW_GET || "bw-get";
+  const providerItem = {
+    openai: settings.vaultwardenApiKeyItem ?? "Rebut — OpenAI API Key",
+    anthropic: settings.vaultwardenAnthropicApiKeyItem ?? "Rebut — Anthropic API Key",
+    gemini: settings.vaultwardenGeminiApiKeyItem ?? "Rebut — Gemini API Key",
+  };
   const result = spawnSync(
     executable,
     [
       role === "provider"
-        ? provider === "anthropic"
-          ? (settings.vaultwardenAnthropicApiKeyItem ??
-            "Rebut — Anthropic API Key")
-          : (settings.vaultwardenApiKeyItem ?? "Rebut — OpenAI API Key")
+        ? providerItem[provider]
         : role === "admin"
           ? settings.vaultwardenAdminItem
           : settings.vaultwardenItem,

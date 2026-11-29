@@ -12,30 +12,23 @@ import {
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { Provider } from "../contracts.js";
+import { ProviderSchema, type Provider } from "../contracts.js";
 import { LimitsSchema } from "../config.js";
 import { validateEndpoint } from "./connection.js";
 export type McpClient = "codex" | "claude";
 const ProfileId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
+const SecretItem = z.string().min(1).max(200)
+  .refine((s) => !/[\x00-\x1f\x7f]/.test(s)).optional();
 export const SettingsSchema = z
   .object({
     schemaVersion: z.literal(1),
     mode: z.enum(["local", "worker"]).optional(),
-    provider: z.enum(["openai", "anthropic"]).optional(),
-    vaultwardenAnthropicApiKeyItem: z
-      .string()
-      .min(1)
-      .max(200)
-      .refine((s) => !/[\x00-\x1f\x7f]/.test(s))
-      .optional(),
+    provider: ProviderSchema.optional(),
+    vaultwardenAnthropicApiKeyItem: SecretItem,
+    vaultwardenGeminiApiKeyItem: SecretItem,
     apiKeyEnv: z.enum(["REBUT_OPENAI_API_KEY", "OPENAI_API_KEY"]).optional(),
     localLimits: LimitsSchema.optional(),
-    vaultwardenApiKeyItem: z
-      .string()
-      .min(1)
-      .max(200)
-      .refine((s) => !/[\x00-\x1f\x7f]/.test(s))
-      .optional(),
+    vaultwardenApiKeyItem: SecretItem,
     defaultModel: z
       .string()
       .regex(/^[a-zA-Z0-9._:-]{1,100}$/)
@@ -365,10 +358,17 @@ export function executionMode(settings: Settings): "local" | "worker" {
   return settings.mode ?? (settings.endpoint ? "worker" : "local");
 }
 
+export type ProviderKeyEnv =
+  | "REBUT_OPENAI_API_KEY"
+  | "OPENAI_API_KEY"
+  | "REBUT_ANTHROPIC_API_KEY"
+  | "REBUT_GEMINI_API_KEY";
+
 export function providerEnvName(
   settings: Settings,
   provider: Provider = settings.provider ?? "openai",
-): "REBUT_OPENAI_API_KEY" | "OPENAI_API_KEY" | "REBUT_ANTHROPIC_API_KEY" {
+): ProviderKeyEnv {
+  if (provider === "gemini") return "REBUT_GEMINI_API_KEY";
   return provider === "anthropic"
     ? "REBUT_ANTHROPIC_API_KEY"
     : (settings.apiKeyEnv ?? "REBUT_OPENAI_API_KEY");

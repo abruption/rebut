@@ -167,6 +167,7 @@ function desired(options: ClaudeSetupOptions) {
         "REBUT_OPENAI_API_KEY",
         "OPENAI_API_KEY",
         "REBUT_ANTHROPIC_API_KEY",
+        "REBUT_GEMINI_API_KEY",
       ].includes(name)
     )
       fail("INVALID_ENV", "Unsupported provider environment variable.");

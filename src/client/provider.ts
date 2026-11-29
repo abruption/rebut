@@ -1,6 +1,7 @@
 import { boundedJson, compatibleModel } from "../review.js";
 import { profileProvider, type Profile } from "../contracts.js";
 import { ANTHROPIC_VERSION } from "../anthropic.js";
+import { geminiModelUrl } from "../gemini.js";
 import { createNodeHttpTransport } from "./http.js";
 
 const certificateErrorCodes = new Set([
@@ -30,7 +31,9 @@ export async function providerDiagnostic(
     return await Promise.race([
       (async () => {
         const response = await (fetcher ?? http!.fetch)(
-          `${provider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com"}/v1/models/${encodeURIComponent(profile.model)}`,
+          provider === "gemini"
+            ? geminiModelUrl(profile.model)
+            : `${provider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com"}/v1/models/${encodeURIComponent(profile.model)}`,
           {
             method: "GET",
             redirect: "error",
@@ -41,7 +44,9 @@ export async function providerDiagnostic(
                     "x-api-key": apiKey,
                     "anthropic-version": ANTHROPIC_VERSION,
                   }
-                : { Authorization: `Bearer ${apiKey}` },
+                : provider === "gemini"
+                  ? { "x-goog-api-key": apiKey }
+                  : { Authorization: `Bearer ${apiKey}` },
           },
         );
         if (!response.ok) {
@@ -57,11 +62,13 @@ export async function providerDiagnostic(
         if (
           typeof value !== "object" ||
           !value ||
-          !compatibleModel(
+          (provider === "gemini"
+            ? (value as { name?: string }).name !== `models/${profile.model}`
+            : !compatibleModel(
             (value as { id?: string }).id,
             profile.model,
             provider,
-          )
+          ))
         )
           throw Error("INVALID_MODEL_METADATA");
         return { provider, model: profile.model, status: "metadata_reachable" };

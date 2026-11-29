@@ -276,3 +276,21 @@ describe("monthly budget opt-in", () => {
     });
   });
 });
+
+it("keeps the full unknown reservation and accounts for any verified overage", async () => {
+  const { ledger, db } = setup();
+  try {
+    const acquired = await ledger.reserve("a", "over", "same", "hash", "gemini", 60, limits, date);
+    if (acquired.status !== "acquired") throw Error("expected reservation");
+    await ledger.finish("a", "over", acquired.row.claim, "unknown", 110, {
+      requested_provider: "gemini",
+    });
+    expect(await ledger.get("a", "over")).toMatchObject({
+      state: "unknown", reserved_microusd: 60, charged_microusd: 110,
+    });
+    expect((await ledger.reserve("a", "next", "same", "hash", "gemini", 1, limits, date)).status)
+      .toBe("limit_exceeded");
+  } finally {
+    db.close();
+  }
+});

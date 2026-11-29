@@ -155,22 +155,28 @@ export class ProfileRegistry {
     id: string,
     profile: Profile,
     expectedRevision: number,
+    supportsGemini = true,
   ): Promise<ProfileMutation> {
     checkId(id);
     checkRevision(expectedRevision);
-    return this.mutate(id, profileValue(profile), expectedRevision);
+    return this.mutate(id, profileValue(profile), expectedRevision, supportsGemini);
   }
 
-  async remove(id: string, expectedRevision: number): Promise<ProfileMutation> {
+  async remove(
+    id: string,
+    expectedRevision: number,
+    supportsGemini = true,
+  ): Promise<ProfileMutation> {
     checkId(id);
     checkRevision(expectedRevision);
-    return this.mutate(id, null, expectedRevision);
+    return this.mutate(id, null, expectedRevision, supportsGemini);
   }
 
   private async mutate(
     id: string,
     profile: Profile | null,
     expectedRevision: number,
+    supportsGemini: boolean,
   ): Promise<ProfileMutation> {
     return this.storage(async () => {
       const current = await this.stored(id);
@@ -178,6 +184,11 @@ export class ProfileRegistry {
         (current?.revision ?? 0) !== expectedRevision ||
         (profile === null && !current && !this.seeds.has(id))
       )
+        return { status: "conflict" };
+      // The write below is pinned to the same revision inspected here.
+      const previous = current ? current.profile : this.seeds.get(id);
+      if (!supportsGemini &&
+          (profile?.provider === "gemini" || previous?.provider === "gemini"))
         return { status: "conflict" };
       const json = profile === null ? null : JSON.stringify(profile);
       const timestamp = new Date().toISOString();

@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { Profile } from "./contracts.js";
+import { ProviderSchema, type Profile } from "./contracts.js";
 import type { Limits } from "./ledger.js";
+import { geminiModel, geminiReasoning } from "./gemini.js";
 const SafeInt = z.number().int().positive().max(1_000_000_000_000);
 const DailySpend = z.number().int().nonnegative().max(1_000_000_000_000);
 export const LOCAL_BUDGET_ENV = "REBUT_LOCAL_BUDGET_LIMITS";
@@ -10,7 +11,7 @@ const extendedOutputModel = {
 };
 export const ProfileSchema = z
   .object({
-    provider: z.enum(["openai", "anthropic"]).optional(),
+    provider: ProviderSchema.optional(),
     model: z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/),
     reasoning: z
       .string()
@@ -32,12 +33,20 @@ export const ProfileSchema = z
   .refine(
     (p) =>
       p.maxOutputTokens <= 16_384 ||
-      p.model === extendedOutputModel[p.provider ?? "openai"],
+      (p.provider !== "gemini" &&
+        p.model === extendedOutputModel[p.provider ?? "openai"]),
     {
       path: ["maxOutputTokens"],
       message: "This model supports up to 16,384 output tokens in Rebut.",
     },
-  );
+  )
+  .refine((p) => {
+    if (p.provider !== "gemini") return true;
+    const rates = geminiModel(p.model);
+    return !!rates && geminiReasoning(p.reasoning) &&
+      p.inputMicrousdPerMillion >= rates.inputMicrousdPerMillion &&
+      p.outputMicrousdPerMillion >= rates.outputMicrousdPerMillion;
+  }, "Gemini needs a supported model and thinking level, and rates at least as high as standard pricing.");
 export const LimitsSchema = z
   .object({
     dailyMicrousd: DailySpend,

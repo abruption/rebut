@@ -8,6 +8,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import {
+  defaultReviewProfile,
   ReviewInputSchema,
   type Provider,
   type ReviewInput,
@@ -277,10 +278,7 @@ export async function localMcpServer(
           ? (settings.defaultModel ??
             records.find(
               (r) =>
-                r.id ===
-                  (settings.provider === "anthropic"
-                    ? "claude-medium"
-                    : "astra-medium") && r.enabled,
+                r.id === defaultReviewProfile(settings.provider) && r.enabled,
             )?.profile?.model)
           : undefined,
       reasoning: settings.defaultReasoning,

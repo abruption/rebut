@@ -2,12 +2,13 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { inputHash } from "../src/contracts.js";
+import { GEMINI_PROFILE_HEADER, inputHash } from "../src/contracts.js";
 import { Ledger } from "../src/ledger.js";
 let mf: Miniflare,
   calls = 0;
 let malformedProviderBody = false;
 let anthropicCalls = 0;
+let geminiCalls = 0;
 const token = "synthetic-test-token-not-a-secret";
 const recoveryToken = "synthetic-recovery-token-not-a-secret";
 const otherToken = "synthetic-other-token-not-a-secret";
@@ -46,11 +47,28 @@ beforeAll(async () => {
             }),
             OPENAI_API_KEY: "fake",
             ANTHROPIC_API_KEY: "fake-anthropic",
+            GEMINI_API_KEY: "fake-gemini",
             ADMIN_TOKEN_SHA256: createHash("sha256")
               .update("synthetic-admin-token-not-a-secret")
               .digest("hex"),
           },
           outboundService: async (req) => {
+            if (req.url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent") {
+              geminiCalls++;
+              expect(req.headers.get("x-goog-api-key")).toBe("fake-gemini");
+              expect(req.headers.get("authorization")).toBeNull();
+              return Response.json({
+                modelVersion: "gemini-4-neon",
+                usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 10, totalTokenCount: 130 },
+                candidates: [{
+                  finishReason: "STOP",
+                  content: { role: "model", parts: [{ text: JSON.stringify({
+                    summary: "Synthetic Gemini Worker review",
+                    findings: [], additional_evidence: [],
+                  }) }] },
+                }],
+              });
+            }
             if (req.url === "https://api.anthropic.com/v1/messages") {
               anthropicCalls++;
               expect(req.headers.get("x-api-key")).toBe("fake-anthropic");
@@ -332,6 +350,7 @@ async function profileHttp(
   method = "GET",
   body?: unknown,
   bearer = token,
+  supportsGemini = false,
 ) {
   return mf.dispatchFetch("http://127.0.0.1" + path, {
     method,
@@ -339,6 +358,7 @@ async function profileHttp(
       Host: "127.0.0.1",
       Authorization: `Bearer ${bearer}`,
       "content-type": "application/json",
+      ...(supportsGemini ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -1030,3 +1050,58 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
     await overrideWorker.dispose();
   }
 }, 20000);
+
+it("advertises Gemini only to capable clients and protects active profiles from legacy writes", async () => {
+  const profile = {
+    provider: "gemini",
+    model: "gemini-4-neon",
+    reasoning: "low",
+    maxOutputTokens: 1024,
+    inputMicrousdPerMillion: 3_000_000,
+    outputMicrousdPerMillion: 15_000_000,
+    priceVersion: "fixture-rates",
+  };
+  const id = "gemini-neon";
+  const path = "/admin/profiles/" + id;
+  const body = { expected_revision: 0, profile };
+  expect((await profileHttp(path, "PUT", body, adminToken)).status).toBe(409);
+  expect((await profileHttp(path, "PUT", body, token, true)).status).toBe(401);
+  expect((await profileHttp(path, "PUT", body, adminToken, true)).status).toBe(200);
+
+  const legacy = await profileHttp("/profiles");
+  const capable = await profileHttp("/profiles", "GET", undefined, token, true);
+  expect((await legacy.json() as any).profiles.some((row: any) => row.id === id)).toBe(false);
+  expect((await capable.json() as any).profiles).toContainEqual({
+    id, revision: 1, enabled: true, profile,
+  });
+  expect((await profileHttp(path, "DELETE", { expected_revision: 1 }, adminToken)).status).toBe(409);
+  expect((await profileHttp(path, "PUT", {
+    expected_revision: 1, profile: cfg.profiles["astra-medium"],
+  }, adminToken)).status).toBe(409);
+  const input = {
+    schema_version: 2 as const,
+    provider: "gemini" as const,
+    task_kind: "code" as const,
+    requirements: "Synthetic Gemini review",
+    files: [{ path: "fixture.ts", start_line: 1, content: "return 1;" }],
+    diff: "",
+    request_id: "gemini-worker-fixture",
+    profile: id,
+    input_sha256: "",
+  };
+  input.input_sha256 = await inputHash(input);
+  const before = geminiCalls;
+  for (const replay of [false, true]) {
+    const result = JSON.parse((await decode(await rpc("tools/call", {
+      name: "review", arguments: input,
+    }))).result.content[0].text);
+    expect(result).toMatchObject({
+      status: "completed", requested_provider: "gemini",
+      usage: { output_tokens: 30, reasoning_tokens: 10 },
+      result_replay_available: false,
+    });
+    expect(Boolean(result.review)).toBe(!replay);
+  }
+  expect(geminiCalls).toBe(before + 1);
+  expect((await profileHttp(path, "DELETE", { expected_revision: 1 }, adminToken, true)).status).toBe(200);
+});

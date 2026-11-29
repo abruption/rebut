@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ProfileSchema, type Config } from "./config.js";
 import { ProfileRegistry } from "./profiles.js";
+import { GEMINI_PROFILE_HEADER } from "./contracts.js";
 const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
 export async function profileApi(
   request: Request,
@@ -11,6 +12,7 @@ export async function profileApi(
 ): Promise<Response> {
   const url = new URL(request.url),
     registry = new ProfileRegistry(db, config.profiles);
+  const supportsGemini = request.headers.get(GEMINI_PROFILE_HEADER) === "1";
   const reply = (body: object, status = 200) =>
     Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   if (url.pathname === "/profiles") {
@@ -18,7 +20,12 @@ export async function profileApi(
     if (request.method !== "GET")
       return reply({ status: "method_not_allowed" }, 405);
     try {
-      return reply({ profiles: await registry.list() });
+      const profiles = await registry.list();
+      return reply({
+        profiles: supportsGemini
+          ? profiles
+          : profiles.filter((entry) => entry.profile?.provider !== "gemini"),
+      });
     } catch {
       return reply({ status: "profile_storage_unavailable" }, 503);
     }
@@ -75,14 +82,14 @@ export async function profileApi(
               .object({ expected_revision: revision, profile: ProfileSchema })
               .strict()
               .parse(body);
-            return registry.set(id, input.profile, input.expected_revision);
+            return registry.set(id, input.profile, input.expected_revision, supportsGemini);
           })()
         : await (async () => {
             const input = z
               .object({ expected_revision: revision })
               .strict()
               .parse(body);
-            return registry.remove(id, input.expected_revision);
+            return registry.remove(id, input.expected_revision, supportsGemini);
           })();
     return reply(result, result.status === "conflict" ? 409 : 200);
   } catch (error) {

@@ -29,7 +29,7 @@ import {
 import { providerDiagnostic } from "./client/provider.js";
 import { UpdateError, updateGlobalInstallation } from "./client/update.js";
 import { fullyQualifiedPath, NpxLauncherError } from "./client/npx-launcher.js";
-import { profileProvider } from "./contracts.js";
+import { defaultReviewProfile, profileProvider, ProviderSchema } from "./contracts.js";
 import {
   checkCodexSetup,
   migrateCodexToNpx,
@@ -58,9 +58,9 @@ import {
 } from "./local.js";
 const HELP = `Rebut: local-first independent review MCP server
 
-rebut set provider openai|anthropic
+rebut set provider openai|anthropic|gemini
 rebut set mode local|worker
-rebut set api-key-env REBUT_OPENAI_API_KEY|OPENAI_API_KEY|REBUT_ANTHROPIC_API_KEY
+rebut set api-key-env REBUT_OPENAI_API_KEY|OPENAI_API_KEY|REBUT_ANTHROPIC_API_KEY|REBUT_GEMINI_API_KEY
 rebut set max-concurrent N      Local capacity, 1–10; uncertain reservations remain held
 rebut set api-key [--stdin]      Hidden selected-provider API key input
 rebut set endpoint URL          Select optional Worker mode
@@ -79,7 +79,7 @@ rebut set profile PROFILE_ID [--client codex|claude]
 rebut set profile --client codex|claude --clear
 rebut set admin-token [--stdin]
 rebut profile list
-rebut profile set ID [--provider openai|anthropic] --model MODEL --reasoning EFFORT --max-output-tokens N --input-usd-per-million USD --output-usd-per-million USD --price-version VERSION [--if-revision N]
+rebut profile set ID [--provider openai|anthropic|gemini] --model MODEL --reasoning EFFORT --max-output-tokens N --input-usd-per-million USD --output-usd-per-million USD --price-version VERSION [--if-revision N]
 rebut profile remove ID [--if-revision N]
 rebut set token [--stdin]        Hidden input; never pass a token as an argument
 rebut setup --client codex|claude [--codex-home PATH | --claude-config PATH] [--replace]
@@ -387,7 +387,7 @@ export async function runCli(args: string[]): Promise<void> {
           ? await stdin(1024)
           : await hidden(
               key === "api-key"
-                ? `${settings.provider === "anthropic" ? "Anthropic" : "OpenAI"} API key`
+                ? `${{ openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" }[settings.provider ?? "openai"]} API key`
                 : "Bearer token",
             )
       ).trim();
@@ -457,12 +457,12 @@ export async function runCli(args: string[]): Promise<void> {
       );
     const value = values[0]!;
     if (key === "provider") {
-      if (value !== "openai" && value !== "anthropic")
-        throw new CliError("Expected provider openai or anthropic.");
-      if ((settings.provider ?? "openai") !== value) {
-        settings.provider = value;
-        settings.defaultProfile =
-          value === "anthropic" ? "claude-medium" : "astra-medium";
+      const next = ProviderSchema.safeParse(value);
+      if (!next.success)
+        throw new CliError("Expected provider openai, anthropic, or gemini.");
+      if ((settings.provider ?? "openai") !== next.data) {
+        settings.provider = next.data;
+        settings.defaultProfile = defaultReviewProfile(next.data);
         delete settings.defaultModel;
         delete settings.defaultReasoning;
       }
@@ -476,6 +476,9 @@ export async function runCli(args: string[]): Promise<void> {
           throw new CliError(
             "Anthropic uses REBUT_ANTHROPIC_API_KEY only; do not change Claude Code authentication with shared ANTHROPIC_API_KEY.",
           );
+      } else if (settings.provider === "gemini") {
+        if (value !== "REBUT_GEMINI_API_KEY")
+          throw new CliError("Expected REBUT_GEMINI_API_KEY for Gemini.");
       } else {
         if (value !== "REBUT_OPENAI_API_KEY" && value !== "OPENAI_API_KEY")
           throw new CliError(
@@ -531,11 +534,13 @@ export async function runCli(args: string[]): Promise<void> {
       if (!["keychain", "vaultwarden", "env"].includes(value))
         throw new CliError("Unknown secret store.");
       settings.secretStore = value as typeof settings.secretStore;
-    } else if (key === "vaultwarden-api-key-item")
-      if (settings.provider === "anthropic")
+    } else if (key === "vaultwarden-api-key-item") {
+      if (settings.provider === "gemini")
+        settings.vaultwardenGeminiApiKeyItem = value;
+      else if (settings.provider === "anthropic")
         settings.vaultwardenAnthropicApiKeyItem = value;
       else settings.vaultwardenApiKeyItem = value;
-    else if (key === "vaultwarden-item") settings.vaultwardenItem = value;
+    } else if (key === "vaultwarden-item") settings.vaultwardenItem = value;
     else if (key === "vaultwarden-admin-item")
       settings.vaultwardenAdminItem = value;
     else if (key === "model") {
@@ -680,10 +685,7 @@ export async function runCli(args: string[]): Promise<void> {
       settings.defaultModel ??
       records.find(
         (r) =>
-          r.id ===
-            (settings.provider === "anthropic"
-              ? "claude-medium"
-              : "astra-medium") && r.enabled,
+          r.id === defaultReviewProfile(settings.provider) && r.enabled,
       )?.profile?.model;
     const id = resolveProfile(
       records,

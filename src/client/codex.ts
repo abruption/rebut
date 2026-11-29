@@ -16,6 +16,7 @@ import { parse, stringify } from "smol-toml";
 import { LOCAL_BUDGET_ENV } from "../config.js";
 import { CODEX_TOOL_TIMEOUT_SECONDS } from "../timeouts.js";
 import { inspectLauncher } from "./setup-check.js";
+import type { ProviderKeyEnv } from "./settings.js";
 import {
   checkNpxPath,
   fullyQualifiedPath,
@@ -35,8 +36,7 @@ export interface CodexSetupOptions {
   forwardTokenEnv?: boolean;
   forwardApiKeyEnv?: boolean;
   forwardLocalBudgetEnv?: boolean;
-  apiKeyEnv?:
-    "REBUT_OPENAI_API_KEY" | "OPENAI_API_KEY" | "REBUT_ANTHROPIC_API_KEY";
+  apiKeyEnv?: ProviderKeyEnv;
   configDir?: string;
 }
 
@@ -134,7 +134,8 @@ function localEnvVars(value: unknown): boolean {
     (names.length === 1 &&
       (names[0] === "REBUT_OPENAI_API_KEY" ||
         names[0] === "OPENAI_API_KEY" ||
-        names[0] === "REBUT_ANTHROPIC_API_KEY"))
+        names[0] === "REBUT_ANTHROPIC_API_KEY" ||
+        names[0] === "REBUT_GEMINI_API_KEY"))
   );
 }
 

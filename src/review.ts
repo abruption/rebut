@@ -5,6 +5,12 @@ import {
   anthropicErrorCode,
   ANTHROPIC_VERSION,
 } from "./anthropic.js";
+import {
+  buildGeminiBody,
+  geminiErrorCode,
+  geminiModelUrl,
+  normalizeGeminiResponse,
+} from "./gemini.js";
 import { profileProvider, inputProvider } from "./contracts.js";
 import { PROVIDER_TIMEOUT_MS } from "./timeouts.js";
 import {
@@ -22,6 +28,7 @@ import {
   type UnknownReason,
   type ExtendedReview,
   type ReviewEvidence,
+  type Provider,
 } from "./contracts.js";
 
 export type { Profile, ReviewInput, ReviewOutcome } from "./contracts.js";
@@ -45,6 +52,8 @@ export function buildReviewBody(input: ReviewInput, profile: Profile) {
     ? EXTENDED_INSTRUCTIONS
     : INSTRUCTIONS;
   const material = providerMaterial(input);
+  if (profileProvider(profile) === "gemini")
+    return buildGeminiBody(input, profile, instructions, material);
   if (profileProvider(profile) === "anthropic")
     return buildAnthropicBody(input, profile, instructions, material);
   return {
@@ -326,11 +335,11 @@ export async function boundedJson(
 export function compatibleModel(
   actual: string | undefined,
   requested: string,
-  provider: "openai" | "anthropic" = "openai",
+  provider: Provider = "openai",
 ): boolean {
   return (
     actual === requested ||
-    (actual !== undefined &&
+    (provider !== "gemini" && actual !== undefined &&
       actual.startsWith(`${requested}-`) &&
       (provider === "anthropic" ? /^\d{8}$/ : /^\d{4}-\d{2}-\d{2}$/).test(
         actual.slice(requested.length + 1),
@@ -350,7 +359,7 @@ export async function runReview(
   const base: ReviewOutcome = {
     status: "unknown",
     ...(input.result_format ? { output_schema_version: 2 } : {}),
-    ...(provider === "anthropic" ? { requested_provider: provider } : {}),
+    ...(provider !== "openai" ? { requested_provider: provider } : {}),
     requested_model: profile.model,
     price_version: profile.priceVersion,
   };
@@ -394,9 +403,11 @@ export async function runReview(
       (async () => {
         requestStarted = true;
         const res = await fetcher(
-          provider === "anthropic"
-            ? "https://api.anthropic.com/v1/messages"
-            : "https://api.openai.com/v1/responses",
+          provider === "gemini"
+            ? geminiModelUrl(profile.model) + ":generateContent"
+            : provider === "anthropic"
+              ? "https://api.anthropic.com/v1/messages"
+              : "https://api.openai.com/v1/responses",
           {
             method: "POST",
             headers: {
@@ -405,7 +416,9 @@ export async function runReview(
                     "x-api-key": apiKey,
                     "anthropic-version": ANTHROPIC_VERSION,
                   }
-                : { Authorization: `Bearer ${apiKey}` }),
+                : provider === "gemini"
+                  ? { "x-goog-api-key": apiKey }
+                  : { Authorization: `Bearer ${apiKey}` }),
               "Content-Type": "application/json",
             },
             body,
@@ -435,7 +448,9 @@ export async function runReview(
               upstream_error_code =
                 provider === "anthropic"
                   ? anthropicErrorCode(payload.error.type)
-                  : safeMetadata(payload.error.code);
+                  : provider === "gemini"
+                    ? geminiErrorCode(payload.error.status)
+                    : safeMetadata(payload.error.code);
           } catch {
             /* retain only safe HTTP status, not error bodies */
           }
@@ -465,10 +480,12 @@ export async function runReview(
       base.upstream_status = received.upstream_status;
       base.upstream_error_code = received.upstream_error_code;
     }
-    const response =
-      provider === "anthropic" && !("upstream_status" in received)
-        ? normalizeAnthropicResponse(received.payload, profile)
-        : received.payload;
+    let response = received.payload;
+    if (!("upstream_status" in received)) {
+      if (provider === "anthropic")
+        response = normalizeAnthropicResponse(response, profile);
+      if (provider === "gemini") response = normalizeGeminiResponse(response);
+    }
     if (!isRecord(response))
       return unknown(
         "upstream_status" in received
@@ -484,6 +501,10 @@ export async function runReview(
     if (provider === "anthropic" && response.__anthropic_usage_valid !== true)
       return unknown("usage_invalid");
     const parsedUsage = UsageSchema.safeParse(response.usage);
+    if (provider === "gemini" && !parsedUsage.success)
+      return unknown(response.__gemini_shape_invalid === true
+        ? "response_invalid_shape"
+        : "usage_invalid");
     if (parsedUsage.success) {
       const usage = parsedUsage.data;
       base.usage = {
@@ -493,8 +514,8 @@ export async function runReview(
         reasoning_tokens: usage.output_tokens_details.reasoning_tokens,
       } satisfies ReviewUsage;
       if (
-        provider === "anthropic" &&
-        response.__anthropic_reasoning_reported !== true
+        (provider === "anthropic" && response.__anthropic_reasoning_reported !== true) ||
+        (provider === "gemini" && response.__gemini_reasoning_reported !== true)
       )
         delete (base.usage as ReviewUsage).reasoning_tokens;
       base.estimated_cost_microusd = cost(
@@ -502,6 +523,15 @@ export async function runReview(
         usage.output_tokens,
         profile,
       );
+      if (provider === "gemini") {
+        const reservation = estimateReservation(input, profile, body);
+        if (usage.output_tokens > profile.maxOutputTokens ||
+            base.estimated_cost_microusd > reservation) {
+          return unknown("usage_invalid");
+        }
+        if (response.__gemini_shape_invalid === true)
+          return unknown("response_invalid_shape");
+      }
     }
     if (response.status === "incomplete")
       return { ...base, status: "incomplete" };

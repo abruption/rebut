@@ -1215,3 +1215,38 @@ it(
     }),
   25000,
 );
+
+it("requires an explicit Gemini profile and forwards only the dedicated local environment name", async () =>
+  fixture(async (dir) => {
+    const env = { REBUT_GEMINI_API_KEY: "", GEMINI_API_KEY: fixtureToken };
+    expect(cli(dir, ["set", "secret-store", "env"]).status).toBe(0);
+    expect(cli(dir, ["set", "provider", "gemini"]).status).toBe(0);
+    expect(cli(dir, ["set", "api-key-env", "OPENAI_API_KEY"]).status).toBe(1);
+    expect(cli(dir, ["set", "api-key-env", "REBUT_GEMINI_API_KEY"]).status).toBe(0);
+    const before = cli(dir, ["doctor", "--connect"], undefined, env);
+    expect(before.status).toBe(1);
+    expect(cli(dir, [
+      "profile", "set", "gemini-dev", "--provider", "gemini",
+      "--model", "gemini-4-hydrogen", "--reasoning", "low",
+      "--max-output-tokens", "1024", "--input-usd-per-million", "1.50",
+      "--output-usd-per-million", "7.50", "--price-version", "fixture-rates",
+    ]).status).toBe(0);
+    expect(cli(dir, ["set", "profile", "gemini-dev", "--client", "codex"]).status).toBe(0);
+    expect(cli(dir, ["set", "profile", "gemini-dev", "--client", "claude"]).status).toBe(0);
+    const doctor = cli(dir, ["doctor", "--connect", "--client", "codex"], undefined, {
+      ...env, REBUT_GEMINI_API_KEY: fixtureToken,
+    });
+    expect(doctor.status).toBe(0);
+    expect(JSON.parse(doctor.stdout)).toMatchObject({
+      provider: "gemini", credentialAvailable: true, apiKeyEnv: "REBUT_GEMINI_API_KEY", mode: "local",
+    });
+    expect(doctor.stdout).not.toContain(fixtureToken);
+    const codexHome = join(dir, "codex");
+    const claudePath = join(dir, "claude.json");
+    expect(cli(dir, ["setup", "--client", "codex", "--codex-home", codexHome]).status).toBe(0);
+    expect(cli(dir, ["setup", "--client", "claude", "--claude-config", claudePath]).status).toBe(0);
+    const codex = parse(await readFile(join(codexHome, "config.toml"), "utf8")) as any;
+    const claude = JSON.parse(await readFile(claudePath, "utf8"));
+    expect(codex.mcp_servers.rebut.env_vars).toEqual(["REBUT_GEMINI_API_KEY", "REBUT_LOCAL_BUDGET_LIMITS"]);
+    expect(claude.mcpServers.rebut.env.REBUT_GEMINI_API_KEY).toBe("${REBUT_GEMINI_API_KEY:-}");
+  }));

@@ -20,6 +20,7 @@ export interface ReviewEnvironment {
   REBUT_BUDGET_LIMITS?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  GEMINI_API_KEY?: string;
 }
 export interface ReviewExecutionOptions {
   loadApiKey?: (provider: Provider) => Promise<string>;
@@ -118,9 +119,11 @@ export async function handleReview(
   try {
     apiKey = options.loadApiKey
       ? await options.loadApiKey(provider)
-      : provider === "anthropic"
-        ? env.ANTHROPIC_API_KEY
-        : env.OPENAI_API_KEY;
+      : {
+          openai: env.OPENAI_API_KEY,
+          anthropic: env.ANTHROPIC_API_KEY,
+          gemini: env.GEMINI_API_KEY,
+        }[provider];
   } catch {
     throw new ProviderKeyUnavailable();
   }

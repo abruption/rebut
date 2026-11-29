@@ -1094,3 +1094,33 @@ it("binds output selection to the request and preserves it across pair dispatch 
       await server.close();
     }
   }));
+
+it("rejects a Gemini provider mismatch before requesting any key or budget reservation", async () =>
+  fixture(async (directory) => {
+    const fetcher = successfulFetch();
+    const loadApiKey = vi.fn(async () => key);
+    const runtime = await openLocalRuntime(settings(), { directory, fetcher, loadApiKey });
+    try {
+      await runtime.profiles.set("gemini-dev", {
+        provider: "gemini", model: "gemini-4-hydrogen", reasoning: "low",
+        maxOutputTokens: 1024, inputMicrousdPerMillion: 1_500_000,
+        outputMicrousdPerMillion: 7_500_000, priceVersion: "fixture-rates",
+      }, 0);
+      const legacy = { ...(await input("gemini-legacy-pin")), profile: "gemini-dev" };
+      const wrong = {
+        ...(await input("gemini-wrong-pin")), schema_version: 2 as const,
+        provider: "anthropic" as const, profile: "gemini-dev",
+      };
+      for (const bundle of [legacy, wrong]) {
+        bundle.input_sha256 = await inputHash(bundle);
+        expect(await runtime.review(bundle)).toMatchObject({
+          status: "provider_mismatch", profile_provider: "gemini",
+        });
+        expect(row(runtime.path, bundle.request_id)).toBeUndefined();
+      }
+      expect(loadApiKey).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
+  }));
