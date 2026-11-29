@@ -109,6 +109,44 @@ afterEach(() => {
 });
 
 describe("dynamic profile registry", () => {
+  it("keeps policy-disabled Gemini rows and seeds readable, repairable, and unavailable to reviews", async () => {
+    const neon: Profile = {
+      provider: "gemini",
+      model: "gemini-4-neon",
+      reasoning: "low",
+      maxOutputTokens: 1024,
+      inputMicrousdPerMillion: 3_000_000,
+      outputMicrousdPerMillion: 15_000_000,
+      priceVersion: "new-rates",
+    };
+    const stale = { ...neon, outputMicrousdPerMillion: 14_999_999, priceVersion: "old-rates" };
+    const retired = { ...neon, model: "gemini-4-retired" };
+    const config = JSON.parse(readFileSync("config.example.json", "utf8"));
+    config.profiles = { default: profile, retired };
+    const { registry, db } = setup(parseConfig(JSON.stringify(config)).profiles);
+    db.prepare("INSERT INTO review_profiles VALUES (?, ?, ?, ?)").run(
+      "stale", 2, JSON.stringify(stale), "2026-11-30",
+    );
+    expect(await registry.list()).toContainEqual({
+      id: "default", revision: 0, enabled: true, profile,
+    });
+    for (const [id, revision, stored] of [
+      ["retired", 0, retired], ["stale", 2, stale],
+    ] as const) {
+      expect(await registry.list()).toContainEqual({ id, revision, enabled: false, profile: stored });
+      expect(await registry.resolve(id)).toBeNull();
+      await expect(registry.set(id, stored, revision)).rejects.toMatchObject({ code: "INVALID_PROFILE" });
+      expect(await registry.remove(id, revision, false)).toEqual({ status: "conflict" });
+    }
+    expect(await registry.set("stale", neon, 2)).toEqual({
+      status: "updated", record: { id: "stale", revision: 3, enabled: true, profile: neon },
+    });
+    expect(await registry.resolve("stale")).toEqual({ revision: 3, profile: neon });
+    expect(await registry.remove("retired", 0)).toEqual({
+      status: "updated", record: { id: "retired", revision: 1, enabled: false },
+    });
+  });
+
   it("resolves fallback seeds at revision zero and lists deterministically without prototype IDs", async () => {
     const { registry } = setup({
       z: profile,

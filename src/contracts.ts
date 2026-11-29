@@ -254,7 +254,8 @@ export type InvalidOutputReason =
   | "invalid_json"
   | "schema_mismatch"
   | "ungrounded_finding"
-  | "invalid_requirement_coverage";
+  | "invalid_requirement_coverage"
+  | "usage_over_cap";
 export type UnknownReason =
   | "review_execution_error"
   | "execution_aborted"

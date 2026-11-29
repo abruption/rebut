@@ -9,7 +9,7 @@ const extendedOutputModel = {
   openai: "gpt-6.2-astra",
   anthropic: "claude-fable-5-2",
 };
-export const ProfileSchema = z
+export const StoredProfileSchema = z
   .object({
     provider: ProviderSchema.optional(),
     model: z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/),
@@ -32,21 +32,30 @@ export const ProfileSchema = z
   )
   .refine(
     (p) =>
+      p.provider === "gemini" ||
       p.maxOutputTokens <= 16_384 ||
-      (p.provider !== "gemini" &&
-        p.model === extendedOutputModel[p.provider ?? "openai"]),
+      p.model === extendedOutputModel[p.provider ?? "openai"],
     {
       path: ["maxOutputTokens"],
       message: "This model supports up to 16,384 output tokens in Rebut.",
     },
-  )
-  .refine((p) => {
-    if (p.provider !== "gemini") return true;
-    const rates = geminiModel(p.model);
-    return !!rates && geminiReasoning(p.reasoning) &&
-      p.inputMicrousdPerMillion >= rates.inputMicrousdPerMillion &&
-      p.outputMicrousdPerMillion >= rates.outputMicrousdPerMillion;
-  }, "Gemini needs a supported model and thinking level, and rates at least as high as standard pricing.");
+  );
+
+/** A stored Gemini profile stays readable if the current execution policy changes. */
+export function canExecuteProfile(profile: Profile): boolean {
+  if (profile.provider !== "gemini") return true;
+  const rates = geminiModel(profile.model);
+  return !!rates &&
+    geminiReasoning(profile.reasoning) &&
+    profile.maxOutputTokens <= 16_384 &&
+    profile.inputMicrousdPerMillion >= rates.inputMicrousdPerMillion &&
+    profile.outputMicrousdPerMillion >= rates.outputMicrousdPerMillion;
+}
+
+export const ProfileSchema = StoredProfileSchema.refine(
+  canExecuteProfile,
+  "Gemini needs a supported model and thinking level, at most 16,384 output tokens, and rates at least as high as standard pricing.",
+);
 export const LimitsSchema = z
   .object({
     dailyMicrousd: DailySpend,
@@ -66,7 +75,7 @@ const ConfigSchema = z
   .object({
     profiles: z.record(
       z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
-      ProfileSchema,
+      StoredProfileSchema,
     ),
     limits: LimitsSchema,
     hostname: z.string().min(1).max(253),

@@ -494,17 +494,21 @@ export async function runReview(
       );
     base.response_id = safeMetadata(response.id);
     base.actual_model = safeMetadata(response.model);
-    if (provider === "anthropic" && response.__anthropic_shape_invalid === true)
+    if (
+      (provider === "anthropic" && response.__anthropic_shape_invalid === true) ||
+      (provider === "gemini" && response.__gemini_shape_invalid === true)
+    )
       return unknown("response_invalid_shape");
     if (!compatibleModel(base.actual_model, profile.model, provider))
       return unknown("model_mismatch");
     if (provider === "anthropic" && response.__anthropic_usage_valid !== true)
       return unknown("usage_invalid");
     const parsedUsage = UsageSchema.safeParse(response.usage);
-    if (provider === "gemini" && !parsedUsage.success)
-      return unknown(response.__gemini_shape_invalid === true
-        ? "response_invalid_shape"
-        : "usage_invalid");
+    if (provider === "gemini") {
+      if (!parsedUsage.success) return unknown("usage_invalid");
+      if (response.status !== "completed" && response.status !== "incomplete")
+        return unknown("response_status_unhandled");
+    }
     if (parsedUsage.success) {
       const usage = parsedUsage.data;
       base.usage = {
@@ -525,12 +529,11 @@ export async function runReview(
       );
       if (provider === "gemini") {
         const reservation = estimateReservation(input, profile, body);
-        if (usage.output_tokens > profile.maxOutputTokens ||
-            base.estimated_cost_microusd > reservation) {
-          return unknown("usage_invalid");
-        }
-        if (response.__gemini_shape_invalid === true)
-          return unknown("response_invalid_shape");
+        if (
+          usage.output_tokens > profile.maxOutputTokens ||
+          base.estimated_cost_microusd > reservation
+        )
+          return invalid("usage_over_cap");
       }
     }
     if (response.status === "incomplete")

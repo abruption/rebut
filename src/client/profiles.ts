@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProfileSchema } from "../config.js";
+import { ProfileSchema, StoredProfileSchema } from "../config.js";
 import {
   defaultReviewProfile, GEMINI_PROFILE_HEADER, profileProvider, ProviderSchema,
   type Provider, type Profile,
@@ -19,7 +19,7 @@ const RecordSchema = z
     id: Id,
     revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     enabled: z.boolean(),
-    profile: ProfileSchema.optional(),
+    profile: StoredProfileSchema.optional(),
   })
   .refine((record) => !record.enabled || record.profile !== undefined);
 const ListSchema = z
@@ -334,11 +334,13 @@ export async function profileCommand(
       explicitProvider === undefined
         ? (await records()).find((record) => record.id === id)
         : undefined;
-    const provider =
-      explicitProvider ??
-      (previous?.enabled && previous.profile
+    // A policy-disabled Gemini record keeps its provider so it can be repaired.
+    const previousProvider =
+      previous?.profile &&
+      (previous.enabled || previous.profile.provider === "gemini")
         ? profileProvider(previous.profile)
-        : "openai");
+        : undefined;
+    const provider = explicitProvider ?? previousProvider ?? "openai";
     const parsed = ProfileSchema.safeParse({
       ...base.data,
       ...(provider !== "openai" ? { provider } : {}),

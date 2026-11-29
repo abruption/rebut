@@ -214,7 +214,7 @@ it("rejects out-of-bundle evidence and preserves truncated and blocked states", 
   ).toMatchObject({ status: "refused", usage: { output_tokens: 0 } });
 });
 
-it("keeps unusable and over-cap responses uncertain and exposes only bounded metadata", async () => {
+it("keeps unusable responses uncertain and exposes only bounded metadata", async () => {
   for (const variant of [
     undefined,
     { ...usageMetadata, totalTokenCount: 1 },
@@ -234,27 +234,6 @@ it("keeps unusable and over-cap responses uncertain and exposes only bounded met
     });
     expect(result.estimated_cost_microusd).toBeUndefined();
   }
-  const over = await runReview(
-    input,
-    profile,
-    key,
-    mock({
-      ...googleResponse(),
-      usageMetadata: {
-        ...usageMetadata,
-        candidatesTokenCount: 4000,
-        totalTokenCount: 4320,
-      },
-    }),
-  );
-  expect(over).toMatchObject({
-    status: "unknown",
-    unknown_reason: "usage_invalid",
-    estimated_cost_microusd: 61_200,
-  });
-  expect(over.estimated_cost_microusd).toBeGreaterThan(
-    estimateReservation(input, profile),
-  );
   const wrong = await runReview(
     input,
     profile,
@@ -280,6 +259,181 @@ it("keeps unusable and over-cap responses uncertain and exposes only bounded met
     });
     expect(JSON.stringify(error)).not.toContain(key);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("rejects zero-input telemetry and any explicit thought text without its token count", async () => {
+  const original = googleResponse();
+  const zeroInput = {
+    ...usageMetadata,
+    promptTokenCount: 0,
+    cachedContentTokenCount: 0,
+    totalTokenCount: 100,
+  };
+  for (const finishReason of ["STOP", "MAX_TOKENS", "SAFETY"]) {
+    for (const variant of [
+      zeroInput,
+      { ...usageMetadata, thoughtsTokenCount: undefined, totalTokenCount: 380 },
+      { ...usageMetadata, thoughtsTokenCount: 0, totalTokenCount: 380 },
+    ]) {
+      const result = await runReview(
+        input,
+        profile,
+        key,
+        mock({
+          ...original,
+          candidates: [{ ...original.candidates[0], finishReason }],
+          usageMetadata: variant,
+        }),
+      );
+      expect(result).toMatchObject({
+        status: "unknown",
+        unknown_reason: "usage_invalid",
+      });
+      expect(result.estimated_cost_microusd).toBeUndefined();
+      expect(result.review).toBeUndefined();
+    }
+  }
+  // An explicit prompt block with no candidate can legitimately use zero tokens.
+  expect(
+    await runReview(
+      input,
+      profile,
+      key,
+      mock({
+        modelVersion: profile.model,
+        promptFeedback: { blockReason: "SAFETY" },
+        usageMetadata: { promptTokenCount: 0, totalTokenCount: 0 },
+      }),
+    ),
+  ).toMatchObject({ status: "refused", estimated_cost_microusd: 0 });
+  const contradictory = await runReview(
+    input,
+    profile,
+    key,
+    mock({
+      modelVersion: profile.model,
+      promptFeedback: { blockReason: "SAFETY" },
+      usageMetadata: {
+        promptTokenCount: 300,
+        candidatesTokenCount: 1,
+        totalTokenCount: 301,
+      },
+    }),
+  );
+  expect(contradictory).toMatchObject({
+    status: "unknown",
+    unknown_reason: "usage_invalid",
+  });
+  expect(contradictory.estimated_cost_microusd).toBeUndefined();
+  const candidate = original.candidates[0]!;
+  const emptyThought = await runReview(
+    input,
+    profile,
+    key,
+    mock({
+      ...original,
+      usageMetadata: {
+        ...usageMetadata,
+        thoughtsTokenCount: undefined,
+        totalTokenCount: 380,
+      },
+      candidates: [
+        {
+          ...candidate,
+          content: {
+            role: "model",
+            parts: [{ thought: true, text: "" }, candidate.content.parts[1]],
+          },
+        },
+      ],
+    }),
+  );
+  expect(emptyThought).toMatchObject({
+    status: "completed",
+    usage: { output_tokens: 80 },
+  });
+});
+
+it.each([null, "bad-feedback", { blockReason: 42 }])(
+  "keeps a malformed prompt feedback envelope uncertain (%j)",
+  async (promptFeedback) => {
+    const result = await runReview(
+      input,
+      profile,
+      key,
+      mock({ ...googleResponse(), promptFeedback }),
+    );
+    expect(result).toMatchObject({
+      status: "unknown",
+      unknown_reason: "response_invalid_shape",
+    });
+    expect(result.review).toBeUndefined();
+  },
+);
+
+it("settles verified terminal overages without a review while keeping other responses uncertain", async () => {
+  const original = googleResponse();
+  const over = {
+    ...original,
+    usageMetadata: {
+      ...usageMetadata,
+      candidatesTokenCount: 4000,
+      totalTokenCount: 4320,
+    },
+  };
+  for (const finishReason of ["STOP", "MAX_TOKENS", "SAFETY"]) {
+    const result = await runReview(
+      input,
+      profile,
+      key,
+      mock({
+        ...over,
+        candidates: [{ ...original.candidates[0], finishReason }],
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "invalid_output",
+      invalid_output_reason: "usage_over_cap",
+      estimated_cost_microusd: 61_200,
+    });
+    expect(result.estimated_cost_microusd).toBeGreaterThan(
+      estimateReservation(input, profile),
+    );
+    expect(result.review).toBeUndefined();
+  }
+  const inputOverage = await runReview(
+    input,
+    profile,
+    key,
+    mock({
+      ...original,
+      usageMetadata: {
+        ...usageMetadata,
+        promptTokenCount: 100_000,
+        totalTokenCount: 100_100,
+      },
+    }),
+  );
+  expect(inputOverage).toMatchObject({
+    status: "invalid_output",
+    invalid_output_reason: "usage_over_cap",
+    estimated_cost_microusd: 301_500,
+  });
+  for (const [variant, reason] of [
+    [
+      { ...over, promptFeedback: { blockReason: 42 } },
+      "response_invalid_shape",
+    ],
+    [
+      { ...over, candidates: [{ finishReason: "OTHER" }] },
+      "response_status_unhandled",
+    ],
+  ] as const) {
+    const result = await runReview(input, profile, key, mock(variant));
+    expect(result).toMatchObject({ status: "unknown", unknown_reason: reason });
+    expect(result.estimated_cost_microusd).toBeUndefined();
+    expect(result.review).toBeUndefined();
   }
 });
 

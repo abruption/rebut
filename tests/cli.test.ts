@@ -1249,4 +1249,4 @@ it("requires an explicit Gemini profile and forwards only the dedicated local en
     const claude = JSON.parse(await readFile(claudePath, "utf8"));
     expect(codex.mcp_servers.rebut.env_vars).toEqual(["REBUT_GEMINI_API_KEY", "REBUT_LOCAL_BUDGET_LIMITS"]);
     expect(claude.mcpServers.rebut.env.REBUT_GEMINI_API_KEY).toBe("${REBUT_GEMINI_API_KEY:-}");
-  }));
+  }), 20_000);

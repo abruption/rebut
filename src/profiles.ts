@@ -1,4 +1,4 @@
-import { ProfileSchema } from "./config.js";
+import { canExecuteProfile, ProfileSchema, StoredProfileSchema } from "./config.js";
 import type { Profile } from "./contracts.js";
 
 export interface ProfileRecord {
@@ -42,8 +42,8 @@ function checkRevision(revision: number): void {
       "Invalid profile revision.",
     );
 }
-function profileValue(value: unknown): Profile {
-  const parsed = ProfileSchema.safeParse(value);
+function profileValue(value: unknown, schema = StoredProfileSchema): Profile {
+  const parsed = schema.safeParse(value);
   if (!parsed.success)
     throw new ProfileRegistryError(
       "INVALID_PROFILE",
@@ -65,11 +65,12 @@ function record(row: ProfileRow): ProfileRecord {
     if (row.profile_json === null)
       return { id: row.id, revision: row.revision, enabled: false };
     if (typeof row.profile_json !== "string") throw Error();
+    const profile = profileValue(JSON.parse(row.profile_json));
     return {
       id: row.id,
       revision: row.revision,
-      enabled: true,
-      profile: profileValue(JSON.parse(row.profile_json)),
+      enabled: canExecuteProfile(profile),
+      profile,
     };
   } catch {
     throw new ProfileRegistryError(
@@ -128,7 +129,7 @@ export class ProfileRegistry {
         records.set(id, {
           id,
           revision: 0,
-          enabled: true,
+          enabled: canExecuteProfile(profile),
           profile: { ...profile },
         });
       for (const row of result.results) records.set(row.id, record(row));
@@ -148,7 +149,9 @@ export class ProfileRegistry {
         ? { profile: current.profile!, revision: current.revision }
         : null;
     const seed = this.seeds.get(id);
-    return seed ? { profile: { ...seed }, revision: 0 } : null;
+    return seed && canExecuteProfile(seed)
+      ? { profile: { ...seed }, revision: 0 }
+      : null;
   }
 
   async set(
@@ -159,7 +162,12 @@ export class ProfileRegistry {
   ): Promise<ProfileMutation> {
     checkId(id);
     checkRevision(expectedRevision);
-    return this.mutate(id, profileValue(profile), expectedRevision, supportsGemini);
+    return this.mutate(
+      id,
+      profileValue(profile, ProfileSchema),
+      expectedRevision,
+      supportsGemini,
+    );
   }
 
   async remove(

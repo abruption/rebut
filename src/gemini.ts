@@ -156,9 +156,12 @@ export function normalizeGeminiResponse(raw: unknown) {
   };
   const candidates = raw.candidates;
   let content: { type: string; text?: string }[];
-  const block = record(raw.promptFeedback)
-    ? raw.promptFeedback.blockReason
-    : undefined;
+  const feedback = raw.promptFeedback;
+  if (feedback !== undefined && !record(feedback))
+    return { ...base, __gemini_shape_invalid: true };
+  const block = feedback?.blockReason;
+  if (block !== undefined && typeof block !== "string")
+    return { ...base, __gemini_shape_invalid: true };
   if (typeof block === "string" && block !== "BLOCK_REASON_UNSPECIFIED") {
     if (
       !promptBlocks.has(block) ||
@@ -166,6 +169,8 @@ export function normalizeGeminiResponse(raw: unknown) {
         (!Array.isArray(candidates) || candidates.length !== 0))
     )
       return { ...base, __gemini_shape_invalid: true };
+    if (base.usage && base.usage.output_tokens !== 0)
+      return { ...base, usage: undefined };
     content = [{ type: "refusal" }];
   } else {
     if (
@@ -175,6 +180,22 @@ export function normalizeGeminiResponse(raw: unknown) {
     )
       return { ...base, __gemini_shape_invalid: true };
     const candidate = candidates[0];
+    const parts = record(candidate.content)
+      ? candidate.content.parts
+      : undefined;
+    if (
+      base.usage?.input_tokens === 0 ||
+      (Array.isArray(parts) &&
+        parts.some(
+          (part) =>
+            record(part) &&
+            part.thought === true &&
+            typeof part.text === "string" &&
+            part.text.length > 0,
+        ) &&
+        !base.usage?.output_tokens_details.reasoning_tokens)
+    )
+      return { ...base, usage: undefined };
     if (candidate.finishReason === "MAX_TOKENS")
       return { ...base, status: "incomplete" };
     if (
