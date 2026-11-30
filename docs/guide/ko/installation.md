@@ -139,6 +139,25 @@ rebut status review-001
 
 `review`는 사용자가 검토를 명시적으로 요청한 경우에만 실행하세요. 응답이 `completed`인지 확인한 뒤 모델과 입력 해시를 번들 및 프로필과 대조하고 각 지적을 원본에서 확인합니다. 독립 리뷰에는 같은 자료를 보내고 서로의 결과는 전달하지 마세요. 시간이 초과되거나 결과가 `unknown`이면 새 ID로 재시도하지 말고 같은 백엔드에서 기존 ID로 상태를 조회하세요. 자세한 내용은 [복구 절차](operations.md#unknown-복구)를 참고하세요.
 
+### Gemini로 첫 리뷰 실행
+
+Rebut 0.7.0 이상에서 [Gemini 키와 프로필 설정](configuration.md#gemini-developer-api)을 완료하세요. 로컬 환경변수 방식에서는 CLI를 실행할 셸과 MCP 호스트 프로세스에 `REBUT_GEMINI_API_KEY`를 각각 전달하세요. Worker 모드에서는 클라이언트와 Worker를 업데이트한 뒤 Worker 시크릿에 `GEMINI_API_KEY`를 추가하고, 관리자 토큰으로 Gemini 프로필을 만듭니다.
+
+다음 예시의 `src/example.ts`는 리뷰할 파일로, `/protected/path`는 접근 권한이 제한된 디렉터리로 바꾸세요. 마지막 명령은 공급자에게 리뷰를 요청하므로 비용이 발생할 수 있습니다.
+
+```sh
+rebut profile list
+rebut collect --root . --request-id gemini-001 \
+  --requirements 'Preserve the current ordering' --profile gemini-neon \
+  -- src/example.ts > /protected/path/gemini-001.bundle.json
+```
+
+제출 전에 수집한 번들을 확인하세요.
+
+```sh
+rebut review --strict-exit < /protected/path/gemini-001.bundle.json
+```
+
 ### 두 프로필로 독립 리뷰하기
 
 Codex나 Claude Code에서 사용자가 API 비용이 드는 두 프로필 검토를 명시적으로 요청하면 `review_pair`를 사용하세요. 공급자 API를 호출한 요청마다 요금이 적용됩니다. `first`에는 수집한 스키마 2 번들 전체를 넣고, `second`에는 별도의 `request_id`와 두 번째 `profile`, 해당 프로필의 `provider`를 넣습니다. 예를 들어 `first`를 `astra-medium` / `openai`로 수집했다면 `second`에 `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}`을 전달할 수 있습니다. 두 프로필의 실제 설정은 `rebut profile list`에서 확인합니다.
@@ -148,6 +167,8 @@ Codex나 Claude Code에서 사용자가 API 비용이 드는 두 프로필 검�
 이 도구는 로컬과 Worker 모드의 Rebut 클라이언트에서 제공됩니다. 기존 Codex 등록은 `rebut setup --client codex --replace`로 갱신하고 호스트를 다시 시작하세요. Claude Code는 호스트를 다시 시작해 도구 목록을 갱신하세요. 로컬에서 서로 다른 공급자를 쓰려면 Rebut 프로세스가 두 키에 모두 접근할 수 있어야 합니다. 환경변수 방식의 호스트 등록은 기본적으로 선호 공급자의 변수만 전달합니다.
 
 ### 리뷰 조합 저장과 병렬 실행
+
+세 공급자를 함께 쓰려면 먼저 [Gemini 키와 프로필 설정](configuration.md#gemini-developer-api)을 완료하고, 선택한 프로필의 키를 모두 설정하세요.
 
 같은 자료를 두세 프로필에 보낼 때는 `review_many`를 사용하세요. `rebut preset set`으로 이 기기에 조합을 저장하고, 호출할 때 `collect --preset`으로 선택합니다. 예시의 `gemini-neon`은 활성화된 Gemini 프로필 ID로 바꾸세요. `rebut preset list`로 조합을 확인하고 `rebut preset remove NAME`으로 삭제할 수 있어요.
 
@@ -174,7 +195,9 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 | Worker 시크릿        | 내용                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | 자신의 공급자 키                                                                      |
+| `OPENAI_API_KEY`     | OpenAI 프로필로 리뷰할 때                                                     |
+| `ANTHROPIC_API_KEY`  | Anthropic 프로필로 리뷰할 때                                                  |
+| `GEMINI_API_KEY`     | Gemini 프로필로 리뷰할 때                                                     |
 | `REBUT_CONFIG`       | [예시 설정](../../../config.example.json)의 JSON. `hostname`은 실제 엔드포인트 호스트 |
 | `AUTH_TOKENS`        | 안정적인 인증 주체 ID → 별도 무작위 256비트 bearer의 SHA-256 다이제스트 매핑          |
 | `ADMIN_TOKEN_SHA256` | 프로필 관리가 필요할 때 별도 관리자 bearer의 SHA-256 다이제스트                       |
@@ -190,7 +213,7 @@ rebut setup --client codex --replace
 rebut doctor --connect
 ```
 
-endpoint 설정은 Worker 모드를 선택합니다. 로컬 OpenAI 키 대신 Worker 접속 토큰을 사용합니다. 환경변수·Vaultwarden 항목과 관리자 토큰은 [설정](configuration.md)을 참고하세요. Worker 배포는 npm 업데이트와 별도입니다.
+엔드포인트를 설정하면 Worker 모드로 동작합니다. 클라이언트는 Worker 접속 토큰으로 연결하고 공급자 API 키는 Worker에 설정합니다. 환경변수·Vaultwarden 항목과 관리자 토큰은 [설정](configuration.md)을 참고하세요. Worker 배포는 npm 업데이트와 별도입니다.
 
 ## Claude API와 Claude Code — 0.3.0
 

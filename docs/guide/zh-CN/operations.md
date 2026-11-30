@@ -24,13 +24,18 @@
 
 SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能留下 reserved。任何路径都不自动重放。
 
+### Gemini Developer API
+
+- **Gemini 未出现在配置档列表中。** 先检查 `rebut --version` 和所连接的后端。Worker 模式要求 CLI 和 Worker 均为 0.7.0 或更高版本。用 `rebut profile list` 确认 Gemini 配置档已创建且已启用。[Gemini 设置](configuration.md#gemini-developer-api)
+- **出现 `400 FAILED_PRECONDITION` 时** 运行 `rebut status REQUEST_ID` 查看 `upstream_status` 和 `upstream_error_code`。请检查 Google 项目的结算状态，以及后端访问 Google 时的运行地区。如果 Worker 受到地区限制，可以调整运行位置，使其靠近受支持地区。Rebut 在请求记录中保留错误代码。结果为 `unknown` 时，请使用原请求 ID 查询状态。[Google 结算状态](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini 支持地区](https://aistudio.google.com/docs/available-regions) · [Worker 部署位置](https://developers.cloudflare.com/workers/configuration/placement/)
+
 ## 升级与密钥轮换
 
 0.3.0 按[安装指南](installation.md#codex-注册与更新)的分步顺序更新。保留自定义目录，注册前备份整个 `config.toml`。参见[安装命令](installation.md#codex-注册与更新)。
 
 使用 0.2.0 专有字段前备份 `config.json`。0.1.0 会拒绝这些字段，Worker 用户降级也可能需要恢复旧设置。使用本地账本后降到 0.1.0 不等于恢复账本，不能为兼容设置而删除账本。
 
-Worker 保持相同 D1，只应用未完成迁移。轮换 bearer 时更新 `AUTH_TOKENS` 摘要和客户端凭据存储，保留 principal ID。单独轮换 `OPENAI_API_KEY`。管理员令牌不放入 MCP 配置。`rebut remove` 仅删除注册。
+Worker 保持相同 D1，只应用未完成迁移。轮换 bearer 时更新 `AUTH_TOKENS` 摘要和客户端凭据存储，保留 principal ID。轮换供应商密钥时，请更新对应的 Worker Secret（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`）。管理员令牌不放入 MCP 配置。`rebut remove` 仅删除注册。
 
 ## 开发验证
 

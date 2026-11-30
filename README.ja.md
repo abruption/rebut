@@ -12,9 +12,11 @@
 
 </div>
 
-Rebut は、指定したコードや diff を OpenAI または Claude API でレビューする MCP サーバーです。レビュー資料は選択したプロバイダーに送信します。
+Rebut は、指定したコードや diff を OpenAI、Anthropic Claude、または Gemini Developer API でレビューする MCP サーバーです。レビュー資料は選択したプロバイダーに送信します。
 
 0.3.0 以降の Claude 対応は `rebut set provider anthropic` → `rebut set api-key` → `rebut setup --client claude` の順です。ホストとプロバイダーは別々に選びます。
+
+Gemini は Rebut 0.7.0 から利用できます。[Gemini のキーとプロファイルの設定](docs/guide/ja/configuration.md#gemini-developer-api)を参照してください。
 
 ## クイックスタート
 

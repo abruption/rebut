@@ -26,13 +26,18 @@
 
 SIGINT/SIGTERM은 진행 중 요청을 unknown으로 기록하고 닫으려 시도합니다. SIGKILL·크래시·연결 단절은 reserved를 남길 수 있습니다. 어떤 경우에도 자동 재실행하지 않습니다.
 
+### Gemini Developer API
+
+- **Gemini가 프로필 목록에 없을 때** `rebut --version`과 연결한 백엔드를 확인하세요. Worker 모드에서는 CLI와 Worker가 모두 0.7.0 이상이어야 합니다. `rebut profile list`로 Gemini 프로필의 등록 및 활성 상태를 확인하세요. [Gemini 설정](configuration.md#gemini-developer-api)
+- **`400 FAILED_PRECONDITION`이 발생했을 때** `rebut status REQUEST_ID`에서 `upstream_status`와 `upstream_error_code`를 확인하세요. Google 프로젝트의 결제 상태와 백엔드가 Google에 접속하는 실행 지역을 확인하세요. Worker에 지역 제한이 적용됐다면 지원 지역 인근으로 배치를 조정할 수 있습니다. Rebut 요청 기록에는 공급자 오류 코드가 남습니다. `unknown` 상태에서는 원래 요청 ID를 사용해 조회하세요. [Google 결제 상태](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini 지원 지역](https://aistudio.google.com/docs/available-regions) · [Worker 배치 설정](https://developers.cloudflare.com/workers/configuration/placement/)
+
 ## 업그레이드·키 교체
 
 0.3.0 업데이트는 [설치 안내](installation.md#codex-등록과-업데이트)의 단계별 순서를 따릅니다. 사용자 지정 디렉터리를 유지하고 등록 전 `config.toml` 전체를 백업하세요. [설치 명령](installation.md#codex-등록과-업데이트)을 따릅니다.
 
 0.2.0 전용 설정을 쓰기 전 `config.json`도 백업하세요. 0.1.0은 새 필드를 거부하므로 Worker 사용자도 롤백 시 이전 설정 복원이 필요할 수 있습니다. 0.1.0으로 돌아가도 로컬 SQLite에 저장된 요청 기록과 예약의 상태는 바뀌지 않습니다. 이전 설정을 복원할 때도 SQLite 파일을 보존하세요.
 
-Worker는 같은 D1을 유지하고 대기 중인 마이그레이션만 적용합니다. bearer 교체는 `AUTH_TOKENS`의 다이제스트와 클라이언트 저장소를 갱신하되 인증 주체 ID는 유지합니다. 공급자 키는 별도로 `OPENAI_API_KEY`를 갱신합니다. 관리자 토큰을 MCP 설정에 넣지 마세요. `rebut remove`는 등록만 제거하며 키, 설정, 요청·사용량 기록은 남습니다.
+Worker는 같은 D1을 유지하고 대기 중인 마이그레이션만 적용합니다. bearer 교체는 `AUTH_TOKENS`의 다이제스트와 클라이언트 저장소를 갱신하되 인증 주체 ID는 유지합니다. 공급자 키를 교체할 때는 해당 Worker 시크릿(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`)을 갱신하세요. 관리자 토큰을 MCP 설정에 넣지 마세요. `rebut remove`는 등록만 제거하며 키, 설정, 요청·사용량 기록은 남습니다.
 
 ## 개발 검증
 

@@ -24,13 +24,18 @@ New unknown records may include `unknown_reason`, `provider_elapsed_ms`, provide
 
 SIGINT/SIGTERM attempt to record unknown and close. SIGKILL, crashes, and network loss can leave reserved rows. No path automatically replays the call.
 
+### Gemini Developer API
+
+- **Gemini is missing from the profile list.** Check `rebut --version` and which backend you are connected to. In Worker mode, both the CLI and Worker need version 0.7.0 or later. Run `rebut profile list` to confirm that the Gemini profile exists and is enabled. [Gemini setup](configuration.md#gemini-developer-api)
+- **Rebut records `400 FAILED_PRECONDITION`.** Run `rebut status REQUEST_ID` and check `upstream_status` and `upstream_error_code`. Check the Google project’s billing status and the region from which the backend reaches Google. If a region restriction affects your Worker, you can adjust its placement to run near a supported region. Rebut keeps the error code in the request record. While an outcome is `unknown`, query the original request ID. [Google billing status](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini availability](https://aistudio.google.com/docs/available-regions) · [Worker placement](https://developers.cloudflare.com/workers/configuration/placement/)
+
 ## Upgrades and key rotation
 
 For 0.3.0, follow the staged order in [installation](installation.md#codex-registration-and-updates). Retain custom directories and back up all of `config.toml` before registration. See [installation commands](installation.md#codex-registration-and-updates).
 
 Back up `config.json` before using 0.2.0-only fields. Version 0.1.0 rejects them, including for Worker users, so a downgrade may need the older settings backup. Downgrading to 0.1.0 after using a local ledger is not ledger recovery. Never delete the ledger to restore settings compatibility.
 
-Keep the same D1 and apply only pending migrations. For bearer rotation, update the `AUTH_TOKENS` digest and client credential store while preserving the principal ID. Rotate `OPENAI_API_KEY` separately. Do not place administrator tokens in MCP settings. `rebut remove` removes registration only.
+Keep the same D1 and apply only pending migrations. For bearer rotation, update the `AUTH_TOKENS` digest and client credential store while preserving the principal ID. For provider key rotation, update the relevant Worker secret (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`). Do not place administrator tokens in MCP settings. `rebut remove` removes registration only.
 
 ## Development checks
 
