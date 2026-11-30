@@ -24,13 +24,18 @@
 
 SIGINT/SIGTERM は unknown 記録と終了を試みます。SIGKILL・クラッシュ・切断は reserved を残す場合があります。自動再実行はありません。
 
+### Gemini Developer API
+
+- **プロファイル一覧に Gemini が表示されない場合** `rebut --version` と接続先のバックエンドを確認してください。Worker モードでは CLI と Worker の両方が 0.7.0 以降である必要があります。`rebut profile list` で Gemini プロファイルの登録と有効状態を確認します。[Gemini の設定](configuration.md#gemini-developer-api)
+- **`400 FAILED_PRECONDITION` が発生した場合** `rebut status REQUEST_ID` で `upstream_status` と `upstream_error_code` を確認してください。Google プロジェクトの課金状況と、バックエンドが Google に接続する実行地域を確認します。Worker が地域制限を受けている場合は、対応地域に近い場所で実行するよう配置を調整できます。Rebut はエラーコードをリクエスト記録に保持します。結果が `unknown` の場合は元のリクエスト ID で状態を確認してください。[Google の請求状態](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini の対応地域](https://aistudio.google.com/docs/available-regions) · [Worker の配置](https://developers.cloudflare.com/workers/configuration/placement/)
+
 ## 更新とキー交換
 
 0.3.0 は[インストール](installation.md#codex-登録と更新)の段階的な順序で更新します。カスタムディレクトリを維持し、登録前に `config.toml` 全体をバックアップします。[インストールコマンド](installation.md#codex-登録と更新)を参照してください。
 
 0.2.0 専用フィールドを使う前に `config.json` もバックアップします。0.1.0 は新フィールドを拒否するため、Worker 利用者も旧設定の復元が必要な場合があります。ローカル台帳利用後に 0.1.0 へ下げても台帳復旧にはなりません。設定互換性のために台帳を削除しないでください。
 
-Worker は同じ D1 を維持し、未適用マイグレーションだけを適用します。bearer 交換では `AUTH_TOKENS` のダイジェストとクライアントストアを更新し、principal ID は維持します。`OPENAI_API_KEY` は別途交換します。管理者トークンを MCP 設定に入れないでください。`rebut remove` は登録だけを外します。
+Worker は同じ D1 を維持し、未適用マイグレーションだけを適用します。bearer 交換では `AUTH_TOKENS` のダイジェストとクライアントストアを更新し、principal ID は維持します。プロバイダーのキーを交換するときは、対応する Worker シークレット（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`）を更新します。管理者トークンを MCP 設定に入れないでください。`rebut remove` は登録だけを外します。
 
 ## 開発検証
 

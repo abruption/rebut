@@ -23,7 +23,9 @@ macOS/Linux の設定は `~/.config/rebut/config.json`、ローカル台帳は `
 
 | 役割                 | Keychain アカウント / 非表示入力コマンド | env                    | Vaultwarden 既定項目 / 設定キー                       |
 | -------------------- | ---------------------------------------- | ---------------------- | ----------------------------------------------------- |
-| ローカルプロバイダー | `openai-api-key` / `set api-key`         | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| ローカル OpenAI        | `openai-api-key` / `set api-key`         | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| ローカル Anthropic     | `anthropic-api-key` / `set api-key`      | `REBUT_ANTHROPIC_API_KEY` | `Rebut — Anthropic API Key` / `vaultwarden-api-key-item` |
+| ローカル Gemini        | `gemini-api-key` / `set api-key`         | `REBUT_GEMINI_API_KEY` | `Rebut — Gemini API Key` / `vaultwarden-api-key-item` |
 | Worker 接続          | `codex-mcp-bearer` / `set token`         | `REBUT_TOKEN`          | `Rebut — MCP Access Token` / `vaultwarden-item`       |
 | Worker 管理者        | `codex-mcp-admin` / `set admin-token`    | `REBUT_ADMIN_TOKEN`    | `Rebut — MCP Admin Token` / `vaultwarden-admin-item`  |
 
@@ -69,19 +71,25 @@ rebut profile remove PROFILE_ID --if-revision N
 
 ## Gemini Developer API
 
+Gemini Developer API を使うには Rebut 0.7.0 以降が必要です。Worker モードではクライアントと Worker の両方を更新してください。[Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon#pricing) には、有料プランを利用できる Google プロジェクトの API キーが必要です。
+
 Gemini のプロファイルを作り、`rebut set profile gemini-neon` または `rebut collect --profile gemini-neon …` で選択します。既定のプロファイルのプロバイダーは維持されます。開発には Gemini 4 Hydrogen（`gemini-4-hydrogen`）、実際のレビューには Gemini 4 Neon（`gemini-4-neon`）を使えます。推論レベルは `low`、`medium`、`high` です。
 
 ```sh
 rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
 ```
 
+Rebut の Gemini プロファイルで設定できる最大出力は **16,384 トークン**です。
+
 プロファイルを設定する前に最新の[標準料金](https://aistudio.google.com/docs/pricing)を確認してください。2026 年 11 月時点の 100 万トークンあたりの最低設定額は、入力・出力それぞれ Hydrogen が $1.50/$7.50、Neon が $3/$15 です。出力上限には思考トークンも含まれます。Rebut はキャッシュされた入力にも通常の入力単価を適用して計上し、従来のリクエスト数、支出、同時実行数の上限を適用します。上限は Rebut のリクエスト前の予約に適用されます。終了済みの応答で、確認済みの利用量が出力上限または予約額を超えた場合は、報告された費用を精算して `invalid_output` と `usage_over_cap` を返します。応答が不確かな場合は予約と同時実行枠を維持します。Google 側の請求と自動チャージは Google で管理します。
 
 ローカルモードでは、`rebut set provider gemini` の後に `rebut set api-key` で Keychain に保存するか、`rebut set vaultwarden-api-key-item NAME` で Vaultwarden の項目を指定します。既定の項目名は `Rebut — Gemini API Key` です。環境変数は `REBUT_GEMINI_API_KEY` を使います。渡す変数を変更した場合はローカル MCP ホストを登録し直してください。Worker モードでは Worker のシークレット `GEMINI_API_KEY` にキーを設定し、ホストでは従来の Worker アクセストークンを使います。
 
-Gemini のプロファイルを選択する前に Worker とクライアントを更新してください。旧版のリモートクライアントには従来の OpenAI と Anthropic のプロファイルが表示されます。現在のモデルや料金の条件を満たさない Gemini プロファイルは新版の一覧に無効と表示されます。現在のリビジョンを指定して更新または削除できます。Worker またはローカル CLI を旧版に戻す前に、新版の CLI で Gemini プロファイルを無効にし、保存された Gemini の選択を切り替えてください。シードやユーザー設定に残った Gemini の項目も整理してください。
+0.7.0 より前のリモート CLI では、一覧に Gemini プロファイルが表示されません。[診断手順](operations.md#gemini-developer-api)を参照してください。現在のモデルや料金の条件を満たさない Gemini プロファイルは新版の一覧に無効と表示されます。現在のリビジョンを指定して更新または削除できます。Worker またはローカル CLI を旧版に戻す前に、新版の CLI で Gemini プロファイルを無効にし、保存された Gemini の選択を切り替えてください。シードやユーザー設定に残った Gemini の項目も整理してください。
 
 ## 予算
+
+同じローカルデータディレクトリまたは Worker を使うすべてのプロバイダーが、予算と同時実行の上限を共有します。
 
 | 項目                 | 既定  | ローカルコマンド                     |
 | -------------------- | ----- | ------------------------------------ |
@@ -153,7 +161,7 @@ SHA-256 はマスク後の `{schema_version,provider,task_kind,requirements,file
 
 `claude-medium` は Claude Opus 5.5 / medium です。Anthropic プロファイル新規作成時は `--provider anthropic` を明示します。省略すると、有効な既存プロファイルのプロバイダーを維持します。新規または無効なプロファイルには OpenAI が適用されます。キー選択設定は継承しません。provider のない旧プロファイルは OpenAI です。固定バンドルのプロファイルが実際のプロバイダーとキーを決めるため、設定変更後も元のバンドル/ID を保持します。
 
-各ローカル/Worker 台帳で両プロバイダーの予算・同時実行を合算します。新規リクエストの `requested_provider` は予約・完了・エラーでも維持し、旧行は変更しません。thinking 詳細がなければ `reasoning_tokens` を省略します。キャッシュ読み込みは基本入力料金全額で保守的に計上し、要求していないキャッシュ書き込みや非標準使用量は unknown として保持します。
+新規リクエストの `requested_provider` は予約・完了・エラーでも維持し、旧行は変更しません。thinking 詳細がなければ `reasoning_tokens` を省略します。キャッシュ読み込みは基本入力料金全額で保守的に計上し、要求していないキャッシュ書き込みや非標準使用量は unknown として保持します。
 
 Claude は standard tier/global geo の Messages API を使い、ツールやプロンプトキャッシュはありません。workspace の地域制約で拒否される場合も他キーで再試行しません。既存 OpenAI 設定のまま Worker コードを更新し、クライアント更新後に `ANTHROPIC_API_KEY` シークレットと Anthropic プロファイルを追加します。管理者トークンをホストへ渡しません。
 
