@@ -87,6 +87,18 @@ For local mode, select `rebut set provider gemini` before saving the key to Keyc
 
 Remote CLI versions before 0.7.0 omit Gemini profiles from the list. See [diagnostics](operations.md#gemini-developer-api). Gemini profiles that fall outside the current model or pricing policy appear disabled in the updated profile list. You can update or remove them using their current revision. Before rolling back the Worker or local CLI, disable Gemini profiles through the updated CLI and switch any saved Gemini preferences. Remove any Gemini seed profiles or provider-specific settings before using an older version.
 
+### Gemini 4 Carbon
+
+Use a CLI and backend that support Gemini 4 Carbon. For Worker mode, update the Worker as well. Carbon requires a Google project with paid billing enabled.
+
+Rebut uses the [Google Standard rates](https://aistudio.google.com/docs/models/gemini-4-carbon#pricing) effective December 1, 2026, as its minimum reservation rates. The rates are $4 for input and $20 for output per million tokens. Thinking tokens count toward both output charges and the output token cap. The maximum output you can configure for a Gemini profile is 16,384 tokens.
+
+```sh
+rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reasoning medium --max-output-tokens 1024 --input-usd-per-million 4 --output-usd-per-million 20 --price-version google-standard-2026-12-01
+```
+
+Use `rebut collect --profile gemini-carbon` to select Carbon for one review or `rebut set profile gemini-carbon` to select it as your default review profile.
+
 ## Budgets
 
 All providers using the same local data directory or Worker share its budget and concurrency limits.

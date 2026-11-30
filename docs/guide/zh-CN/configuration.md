@@ -87,6 +87,18 @@ Rebut 的 Gemini 配置档最多可设置 **16,384 个输出 token**。
 
 0.7.0 之前的远程 CLI 不会显示 Gemini 配置档。请参阅[诊断步骤](operations.md#gemini-developer-api)。不符合当前模型或价格政策的 Gemini 配置档在新版列表中显示为停用，可按当前修订号更新或移除。回退 Worker 或本地 CLI 前，请用新版 CLI 停用 Gemini 配置档并更改已保存的 Gemini 选项，同时清理初始配置或用户设置中残留的 Gemini 条目。
 
+### Gemini 4 Carbon
+
+请使用支持 Gemini 4 Carbon 的 CLI 和后端。使用 Worker 模式时，也请更新 Worker。Carbon 需要启用付费结算的 Google 项目。
+
+Rebut 根据 2026 年 12 月 1 日起生效的 [Google Standard 价格](https://aistudio.google.com/docs/models/gemini-4-carbon#pricing)设置预留费率下限，每百万 token 输入 $4、输出 $20。 思考 token 计入输出费用和输出上限。Rebut 的 Gemini 配置档最多可设置 16,384 个输出 token。
+
+```sh
+rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reasoning medium --max-output-tokens 1024 --input-usd-per-million 4 --output-usd-per-million 20 --price-version google-standard-2026-12-01
+```
+
+使用 `rebut collect --profile gemini-carbon` 为本次审查选择 Carbon，或使用 `rebut set profile gemini-carbon` 将它设为默认审查配置档。
+
 ## 预算
 
 使用同一本地数据目录或 Worker 的所有供应商共享该后端的预算和并发上限。

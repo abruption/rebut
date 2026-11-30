@@ -17,6 +17,14 @@ const models = new Map([
       outputMicrousdPerMillion: 15_000_000,
     },
   ],
+  [
+    "gemini-4-carbon",
+    {
+      // Standard rates effective December 1, 2026, after the launch discount.
+      inputMicrousdPerMillion: 4_000_000,
+      outputMicrousdPerMillion: 20_000_000,
+    },
+  ],
 ]);
 export const geminiModel = (model: string) => models.get(model);
 export const geminiReasoning = (

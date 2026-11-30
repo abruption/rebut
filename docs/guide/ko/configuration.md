@@ -87,6 +87,18 @@ Rebut에서 Gemini 프로필에 설정할 수 있는 최대 출력은 **16,384�
 
 0.7.0 이전의 원격 CLI는 Gemini 프로필을 목록에 표시하지 않습니다. [진단 절차](operations.md#gemini-developer-api)를 참고하세요. 현재 모델·요금 정책을 충족하지 않는 Gemini 프로필은 새 CLI 목록에 비활성 상태로 표시됩니다. 현재 리비전으로 수정하거나 삭제할 수 있습니다. Worker나 로컬 CLI를 이전 버전으로 되돌리기 전에 새 CLI에서 Gemini 프로필을 비활성화하고 저장된 Gemini 선택을 바꾸세요. 초기 프로필 설정이나 사용자 설정에 남은 Gemini 항목도 정리하세요.
 
+### Gemini 4 Carbon
+
+Gemini 4 Carbon을 지원하는 CLI와 백엔드를 사용하세요. Worker 모드에서는 Worker도 함께 업데이트해야 합니다. Carbon을 사용하려면 유료 결제를 설정한 Google 프로젝트가 필요합니다.
+
+Rebut은 2026년 12월 1일부터 적용되는 [Google Standard 요금](https://aistudio.google.com/docs/models/gemini-4-carbon#pricing)에 맞춰 100만 토큰당 입력 $4와 출력 $20을 최소 예약 단가로 사용합니다. 추론 토큰도 출력 요금과 출력 상한에 포함됩니다. Rebut에서 Gemini 프로필에 설정할 수 있는 최대 출력은 16,384토큰입니다.
+
+```sh
+rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reasoning medium --max-output-tokens 1024 --input-usd-per-million 4 --output-usd-per-million 20 --price-version google-standard-2026-12-01
+```
+
+`rebut collect --profile gemini-carbon`으로 이번 리뷰에만 Carbon을 선택하거나, `rebut set profile gemini-carbon`으로 Carbon을 기본 리뷰 프로필로 지정하세요.
+
 ## 예산
 
 같은 로컬 데이터 디렉터리 또는 Worker에서 모든 공급자가 예산과 동시 실행 한도를 공유합니다.
