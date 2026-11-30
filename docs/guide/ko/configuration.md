@@ -23,7 +23,9 @@
 
 | 역할          | Keychain 계정 / 숨김 입력 명령        | env                    | Vaultwarden 기본 항목 / 변경 키                       |
 | ------------- | ------------------------------------- | ---------------------- | ----------------------------------------------------- |
-| 로컬 공급자   | `openai-api-key` / `set api-key`      | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| 로컬 OpenAI   | `openai-api-key` / `set api-key`      | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| 로컬 Anthropic | `anthropic-api-key` / `set api-key`   | `REBUT_ANTHROPIC_API_KEY` | `Rebut — Anthropic API Key` / `vaultwarden-api-key-item` |
+| 로컬 Gemini   | `gemini-api-key` / `set api-key`      | `REBUT_GEMINI_API_KEY` | `Rebut — Gemini API Key` / `vaultwarden-api-key-item` |
 | Worker 접속   | `codex-mcp-bearer` / `set token`      | `REBUT_TOKEN`          | `Rebut — MCP Access Token` / `vaultwarden-item`       |
 | Worker 관리자 | `codex-mcp-admin` / `set admin-token` | `REBUT_ADMIN_TOKEN`    | `Rebut — MCP Admin Token` / `vaultwarden-admin-item`  |
 
@@ -69,17 +71,21 @@ rebut profile remove PROFILE_ID --if-revision N
 
 ## Gemini Developer API
 
+Gemini Developer API를 사용하려면 Rebut 0.7.0 이상이 필요합니다. Worker 모드에서는 클라이언트와 Worker를 모두 업데이트하세요. [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon#pricing)을 쓰려면 유료 결제를 설정한 Google 프로젝트의 API 키가 필요합니다.
+
 Gemini 프로필을 만들고 `rebut set profile gemini-neon`으로 지정하거나 번들을 수집할 때 `rebut collect --profile gemini-neon …`을 사용하세요. 기존 기본 프로필의 공급자는 유지됩니다. 개발에는 Gemini 4 Hydrogen(`gemini-4-hydrogen`), 실제 리뷰에는 Gemini 4 Neon(`gemini-4-neon`)을 사용할 수 있습니다. 추론 수준은 `low`, `medium`, `high`를 지원합니다.
 
 ```sh
 rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
 ```
 
+Rebut에서 Gemini 프로필에 설정할 수 있는 최대 출력은 **16,384토큰**입니다.
+
 프로필을 설정하기 전에 최신 [표준 요금](https://aistudio.google.com/docs/pricing)을 확인하세요. 2026년 11월 기준으로 입력·출력 100만 토큰당 최소 단가는 Hydrogen $1.50/$7.50, Neon $3/$15입니다. 출력 상한에 사고 토큰이 포함됩니다. Rebut은 캐시된 입력에도 입력 단가를 적용해 사용량을 계산하고, 기존 요청 수·지출·동시 실행 한도를 적용합니다. 이 한도는 Rebut의 요청 전 예약에 적용됩니다. 종료된 응답의 검증된 사용량이 출력 상한이나 예약액을 넘으면 보고된 비용을 정산하고 `invalid_output`와 `usage_over_cap`을 반환합니다. 응답이 불확실하면 예약액과 동시 실행 슬롯을 유지합니다. Google 결제와 자동 충전은 Google에서 관리합니다.
 
 로컬 모드에서는 `rebut set provider gemini`로 공급자를 선택한 뒤 `rebut set api-key`로 Keychain에 저장하거나 `rebut set vaultwarden-api-key-item NAME`으로 Vaultwarden 항목을 지정하세요. 기본 항목은 `Rebut — Gemini API Key`입니다. 환경변수 방식에서는 `REBUT_GEMINI_API_KEY`를 사용합니다. 전달하는 키 변수가 바뀌면 로컬 MCP 호스트를 다시 등록하세요. Worker 모드에서는 Worker의 `GEMINI_API_KEY` 비밀에 키를 넣고, 호스트에서는 기존 Worker 접속 토큰을 사용합니다.
 
-Gemini 프로필을 선택하기 전에 Worker와 클라이언트를 업데이트하세요. 구버전 원격 클라이언트에는 기존 OpenAI와 Anthropic 프로필이 표시됩니다. 현재 모델·요금 정책을 충족하지 않는 Gemini 프로필은 새 CLI 목록에 비활성 상태로 표시됩니다. 현재 리비전으로 수정하거나 삭제할 수 있습니다. Worker나 로컬 CLI를 이전 버전으로 되돌리기 전에 새 CLI에서 Gemini 프로필을 비활성화하고 저장된 Gemini 선택을 바꾸세요. 초기 프로필 설정이나 사용자 설정에 남은 Gemini 항목도 정리하세요.
+0.7.0 이전의 원격 CLI는 Gemini 프로필을 목록에 표시하지 않습니다. [진단 절차](operations.md#gemini-developer-api)를 참고하세요. 현재 모델·요금 정책을 충족하지 않는 Gemini 프로필은 새 CLI 목록에 비활성 상태로 표시됩니다. 현재 리비전으로 수정하거나 삭제할 수 있습니다. Worker나 로컬 CLI를 이전 버전으로 되돌리기 전에 새 CLI에서 Gemini 프로필을 비활성화하고 저장된 Gemini 선택을 바꾸세요. 초기 프로필 설정이나 사용자 설정에 남은 Gemini 항목도 정리하세요.
 
 ### Gemini 4 Carbon
 
@@ -94,6 +100,8 @@ rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reas
 `rebut collect --profile gemini-carbon`으로 이번 리뷰에만 Carbon을 선택하거나, `rebut set profile gemini-carbon`으로 Carbon을 기본 리뷰 프로필로 지정하세요.
 
 ## 예산
+
+같은 로컬 데이터 디렉터리 또는 Worker에서 모든 공급자가 예산과 동시 실행 한도를 공유합니다.
 
 | 항목             | 기본값 | 로컬 변경 명령                      |
 | ---------------- | ------ | ----------------------------------- |
@@ -165,7 +173,7 @@ SHA-256은 마스킹한 `{schema_version,provider,task_kind,requirements,files,d
 
 `claude-medium`은 Claude Opus 5.5 / medium 프로필입니다. 새 Anthropic 프로필은 `profile set`에 `--provider anthropic`을 명시합니다. 생략하면 기존 활성 프로필의 공급자를 유지하며, 새/비활성 프로필은 OpenAI로 간주합니다. 키 선택 설정을 상속하지 않습니다. provider가 없는 기존 프로필은 OpenAI입니다. 고정 번들의 프로필이 실제 공급자와 키를 정하므로, 환경설정 변경 후에도 원래 번들·ID를 유지하세요.
 
-로컬과 Worker는 각각 두 공급자의 사용액과 예약액을 합산해 예산 한도를 적용합니다. 동시 실행 한도도 두 공급자가 공유합니다. 새 요청의 `requested_provider`는 예약·완료·오류에 보존하며 과거 행은 다시 쓰지 않습니다. Claude thinking 세부값이 없으면 `reasoning_tokens`를 생략합니다. 캐시 읽기는 보수적으로 기본 입력 요율로 계산하며 요청하지 않은 캐시 쓰기나 비표준 사용량은 unknown으로 유지합니다.
+새 요청의 `requested_provider`는 예약·완료·오류에 보존하며 과거 행은 다시 쓰지 않습니다. Claude thinking 세부값이 없으면 `reasoning_tokens`를 생략합니다. 캐시 읽기는 보수적으로 기본 입력 요율로 계산하며 요청하지 않은 캐시 쓰기나 비표준 사용량은 unknown으로 유지합니다.
 
 Claude 요청은 standard tier·global geo, 도구·캐싱 없는 Messages API를 사용합니다. workspace 지역 제한으로 거부될 수 있으며, 오류를 다른 키로 재시도하지 않습니다. Worker는 기존 OpenAI 설정을 유지해 0.3.0 코드를 먼저 배포하고, 클라이언트 업데이트 뒤 `ANTHROPIC_API_KEY` 시크릿과 Anthropic 프로필을 추가합니다. 관리자 토큰을 호스트에 전달하지 않습니다.
 

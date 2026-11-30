@@ -12,9 +12,11 @@
 
 </div>
 
-Rebut 是一个 MCP 服务器，通过 OpenAI 或 Claude API 审查指定的代码与 diff。审查材料会发送给你选定的供应商。
+Rebut 是一个 MCP 服务器，可使用 OpenAI、Anthropic Claude 或 Gemini Developer API 审查指定代码和 diff。审查材料会发送给你选定的供应商。
 
 0.3.0+ 的 Claude 支持按 `rebut set provider anthropic` → `rebut set api-key` → `rebut setup --client claude` 设置；宿主与供应商分别选择。
+
+Rebut 0.7.0 起支持 Gemini。请参阅 [Gemini 密钥与配置档设置](docs/guide/zh-CN/configuration.md#gemini-developer-api)。
 
 ## 快速开始
 

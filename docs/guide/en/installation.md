@@ -137,6 +137,25 @@ Name the files you want the reviewer to see. The collector rejects unsafe files,
 
 Run a paid review only when the user explicitly requests one. Once the response is `completed`, compare the returned model and input hash with the frozen bundle and profile. Check each finding against the source. Give independent reviewers the same material and keep their results separate. After a timeout or `unknown` response, check the original ID on the same backend. Do not retry with a new ID. See [recovery](operations.md#unknown-recovery).
 
+### Run your first Gemini review
+
+Complete [Gemini key and profile setup](configuration.md#gemini-developer-api) with Rebut 0.7.0 or later. In local environment-variable mode, set `REBUT_GEMINI_API_KEY` in the shell for direct CLI commands and in the MCP host process for MCP calls. In Worker mode, update the client and Worker, add the Worker's `GEMINI_API_KEY` secret, and use an administrator token to create the Gemini profile.
+
+Replace `src/example.ts` with a file to review and `/protected/path` with a directory that has restricted access. The final command submits a review to the provider and can incur charges.
+
+```sh
+rebut profile list
+rebut collect --root . --request-id gemini-001 \
+  --requirements 'Preserve the current ordering' --profile gemini-neon \
+  -- src/example.ts > /protected/path/gemini-001.bundle.json
+```
+
+Inspect the collected bundle before submitting it.
+
+```sh
+rebut review --strict-exit < /protected/path/gemini-001.bundle.json
+```
+
 ### Review independently with two profiles
 
 Use `review_pair` in Codex or Claude Code when the user explicitly selects two paid reviews. Pass the complete collected schema 2 bundle as `first`, and pass a distinct `request_id` and the second `profile` and its `provider` as `second`. For example, collect `first` with `astra-medium` / `openai` and pass `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}` as `second`. Confirm the profiles with `rebut profile list`.
@@ -146,6 +165,8 @@ Both requests use the same evidence, with each input hash pinned to its provider
 The tool is available in the Rebut client in local and Worker modes. For an existing Codex registration, run `rebut setup --client codex --replace` and restart the host. Restart Claude Code to refresh the tool list. When local reviewers use different providers, the Rebut process needs both keys. Environment-based host registration forwards only the preferred provider variable by default.
 
 ### Save and run a review combination
+
+To include all three providers, complete [Gemini key and profile setup](configuration.md#gemini-developer-api) and configure the keys for the selected profiles.
 
 Use `review_many` to send the same material to two or three profiles. Save the combination on this device with `rebut preset set` and select it explicitly with `collect --preset`. Replace `gemini-neon` with your enabled Gemini profile ID. Use `rebut preset list` to view combinations and `rebut preset remove NAME` to delete one.
 
@@ -172,7 +193,9 @@ Use a Worker to share budgets and request history across devices. Deployment req
 
 | Worker secret        | Value                                                                                          |
 | -------------------- | ---------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | Your provider key                                                                              |
+| `OPENAI_API_KEY`     | For reviews using OpenAI profiles                                                              |
+| `ANTHROPIC_API_KEY`  | For reviews using Anthropic profiles                                                           |
+| `GEMINI_API_KEY`     | For reviews using Gemini profiles                                                              |
 | `REBUT_CONFIG`       | JSON matching [the example](../../../config.example.json), with the actual endpoint `hostname` |
 | `AUTH_TOKENS`        | Stable principal ID → SHA-256 digest of a separate random 256-bit bearer token                 |
 | `ADMIN_TOKEN_SHA256` | Digest of a separate administrator bearer, if profile management is needed                     |
@@ -188,7 +211,7 @@ rebut setup --client codex --replace
 rebut doctor --connect
 ```
 
-Setting an endpoint selects Worker mode, using an access token instead of a local OpenAI key. See [configuration](configuration.md) for env/Vaultwarden roles and administrator credentials. Worker deployment is separate from npm updates.
+Setting an endpoint selects Worker mode. The client connects with the Worker access token. Configure provider API keys on the Worker. See [configuration](configuration.md) for env/Vaultwarden roles and administrator credentials. Worker deployment is separate from npm updates.
 
 ## Claude API and Claude Code — 0.3.0
 

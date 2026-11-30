@@ -23,7 +23,9 @@ macOS/Linux 配置为 `~/.config/rebut/config.json`，本地账本为 `~/.local/
 
 | 角色          | Keychain 账户 / 隐藏输入命令          | env                    | Vaultwarden 默认项目 / 设置键                         |
 | ------------- | ------------------------------------- | ---------------------- | ----------------------------------------------------- |
-| 本地供应商    | `openai-api-key` / `set api-key`      | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| 本地 OpenAI   | `openai-api-key` / `set api-key`      | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| 本地 Anthropic | `anthropic-api-key` / `set api-key`   | `REBUT_ANTHROPIC_API_KEY` | `Rebut — Anthropic API Key` / `vaultwarden-api-key-item` |
+| 本地 Gemini   | `gemini-api-key` / `set api-key`      | `REBUT_GEMINI_API_KEY` | `Rebut — Gemini API Key` / `vaultwarden-api-key-item` |
 | Worker 接入   | `codex-mcp-bearer` / `set token`      | `REBUT_TOKEN`          | `Rebut — MCP Access Token` / `vaultwarden-item`       |
 | Worker 管理员 | `codex-mcp-admin` / `set admin-token` | `REBUT_ADMIN_TOKEN`    | `Rebut — MCP Admin Token` / `vaultwarden-admin-item`  |
 
@@ -69,17 +71,21 @@ rebut profile remove PROFILE_ID --if-revision N
 
 ## Gemini Developer API
 
+使用 Gemini Developer API 需要 Rebut 0.7.0 或更高版本。使用 Worker 模式时，请同时更新客户端和 Worker。[Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon#pricing) 需要启用了付费结算的 Google 项目中的 API 密钥。
+
 创建 Gemini 配置档后，用 `rebut set profile gemini-neon` 选择，或在收集审查材料时使用 `rebut collect --profile gemini-neon …`。现有默认配置档继续使用原服务商。开发可使用 Gemini 4 Hydrogen（`gemini-4-hydrogen`），实际审查可使用 Gemini 4 Neon（`gemini-4-neon`）。支持 `low`、`medium` 和 `high` 三种思考级别。
 
 ```sh
 rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
 ```
 
+Rebut 的 Gemini 配置档最多可设置 **16,384 个输出 token**。
+
 配置前请核对最新[标准价格](https://aistudio.google.com/docs/pricing)。截至 2026 年 11 月，每百万 token 的最低输入和输出单价为 Hydrogen $1.50/$7.50，Neon $3/$15。输出上限包括思考 token。Rebut 按完整输入单价计入已缓存输入，并应用现有的请求数、支出和并发上限。这些上限用于 Rebut 在发送请求前预留费用。请求已结束且核实的用量超出输出上限或预留费用时，按报告的费用结算，并返回 `invalid_output` 和 `usage_over_cap`。响应不明确时保留预留费用和并发槽位。Google 结算和自动充值在 Google 管理。
 
 本地模式下，先运行 `rebut set provider gemini`，再用 `rebut set api-key` 将密钥存入 Keychain，或用 `rebut set vaultwarden-api-key-item NAME` 指定 Vaultwarden 条目。默认条目名为 `Rebut — Gemini API Key`。环境变量模式使用 `REBUT_GEMINI_API_KEY`。更改传递的密钥环境变量后，请重新注册本地 MCP 宿主。Worker 模式下，将密钥存入 Worker 的 `GEMINI_API_KEY` Secret，宿主继续使用原有的 Worker 访问令牌。
 
-选择 Gemini 配置档前，请升级 Worker 和客户端。旧版远程客户端仍可看到原有的 OpenAI 和 Anthropic 配置档。不符合当前模型或价格政策的 Gemini 配置档在新版列表中显示为停用，可按当前修订号更新或移除。回退 Worker 或本地 CLI 前，请用新版 CLI 停用 Gemini 配置档并更改已保存的 Gemini 选项，同时清理初始配置或用户设置中残留的 Gemini 条目。
+0.7.0 之前的远程 CLI 不会显示 Gemini 配置档。请参阅[诊断步骤](operations.md#gemini-developer-api)。不符合当前模型或价格政策的 Gemini 配置档在新版列表中显示为停用，可按当前修订号更新或移除。回退 Worker 或本地 CLI 前，请用新版 CLI 停用 Gemini 配置档并更改已保存的 Gemini 选项，同时清理初始配置或用户设置中残留的 Gemini 条目。
 
 ### Gemini 4 Carbon
 
@@ -94,6 +100,8 @@ rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reas
 使用 `rebut collect --profile gemini-carbon` 为本次审查选择 Carbon，或使用 `rebut set profile gemini-carbon` 将它设为默认审查配置档。
 
 ## 预算
+
+使用同一本地数据目录或 Worker 的所有供应商共享该后端的预算和并发上限。
 
 | 项目           | 默认值 | 本地命令                             |
 | -------------- | ------ | ------------------------------------ |
@@ -165,7 +173,7 @@ SHA-256 对脱敏后的 `{schema_version,provider,task_kind,requirements,files,d
 
 `claude-medium` 使用 Claude Opus 5.5 / medium。创建 Anthropic 配置档需显式加 `--provider anthropic`。省略时保留已有活动配置档供应商，新/停用配置档默认 OpenAI，不继承密钥选择偏好。旧配置档没有 provider 时仍为 OpenAI。冻结材料的配置档决定实际供应商与密钥，偏好改变后保留原材料/ID。
 
-每个本地/Worker 账本在同一预算和并发限制下合计两个供应商。新请求在预留、完成和错误路径保留 `requested_provider`，旧行不改写。未报告 thinking 时省略 `reasoning_tokens`。缓存读取按完整基础输入费率保守估算，未请求的缓存写入或非标准用量保留 unknown。
+新请求在预留、完成和错误路径保留 `requested_provider`，旧行不改写。未报告 thinking 时省略 `reasoning_tokens`。缓存读取按完整基础输入费率保守估算，未请求的缓存写入或非标准用量保留 unknown。
 
 Claude 使用 standard tier/global geo 的 Messages API，无工具或提示缓存。workspace 地区政策可能拒绝请求，不改用其他密钥重试。先保留 OpenAI 配置部署 Worker 代码，再更新客户端，最后添加 `ANTHROPIC_API_KEY` 秘密和 Anthropic 配置档。管理员令牌不传给宿主。
 

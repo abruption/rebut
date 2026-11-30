@@ -137,6 +137,25 @@ rebut status review-001
 
 有料レビューはユーザーが明示的に選んだ場合にのみ実行してください。応答が `completed` なら、モデルと入力ハッシュを固定したバンドルおよびプロファイルと照合し、指摘の内容を原文で確認します。独立レビューには同じ資料を渡し、結果を共有しないでください。タイムアウトや `unknown` の場合は、新しい ID でやり直さず、同じバックエンドで元の ID を照会してください。[復旧手順](operations.md#unknown-復旧)を参照してください。
 
+### Gemini で最初のレビューを実行する
+
+Rebut 0.7.0 以降を使い、[Gemini のキーとプロファイルの設定](configuration.md#gemini-developer-api)を済ませてください。ローカルで環境変数を使う場合は、CLI を実行するシェルと MCP ホストプロセスにそれぞれ `REBUT_GEMINI_API_KEY` を設定します。Worker モードではクライアントと Worker を更新し、Worker にシークレット `GEMINI_API_KEY` を追加して、管理者トークンで Gemini プロファイルを作成します。
+
+`src/example.ts` はレビュー対象のファイルに、`/protected/path` はアクセスを制限したディレクトリに置き換えてください。最後のコマンドでプロバイダーにレビューを送信すると、料金が発生する場合があります。
+
+```sh
+rebut profile list
+rebut collect --root . --request-id gemini-001 \
+  --requirements 'Preserve the current ordering' --profile gemini-neon \
+  -- src/example.ts > /protected/path/gemini-001.bundle.json
+```
+
+送信前に、収集したバンドルの内容を確認してください。
+
+```sh
+rebut review --strict-exit < /protected/path/gemini-001.bundle.json
+```
+
 ### 2 つのプロファイルで独立レビューする
 
 ユーザーが 2 件の有料レビューを明示的に選んだ場合は、Codex または Claude Code で `review_pair` を使います。`first` には収集したスキーマ 2 のバンドル全体を、`second` には別の `request_id` と 2 つ目の `profile`、その `provider` を渡します。たとえば `first` を `astra-medium` / `openai` で収集し、`second` に `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}` を渡せます。プロファイルは `rebut profile list` で確認してください。
@@ -148,6 +167,8 @@ rebut status review-001
 ローカルで異なるプロバイダーを使う場合、Rebut プロセスには両方のキーが必要です。環境変数を使ったホスト登録は、既定では優先プロバイダーの変数だけを渡します。
 
 ### レビューの組み合わせを保存して並列実行する
+
+3 つのプロバイダーを組み合わせる場合は、先に [Gemini のキーとプロファイルの設定](configuration.md#gemini-developer-api)を済ませ、選んだプロファイルのキーをすべて設定してください。
 
 同じ資料を 2〜3 個のプロファイルに送るときは `review_many` を使います。`rebut preset set` で端末に組み合わせを保存し、`collect --preset` で使う組み合わせを指定します。例の `gemini-neon` は有効な Gemini プロファイル ID に置き換えてください。`rebut preset list` で一覧を表示し、`rebut preset remove NAME` で削除できます。
 
@@ -174,7 +195,9 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 | Worker シークレット  | 内容                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------ |
-| `OPENAI_API_KEY`     | 自分のプロバイダーキー                                                                     |
+| `OPENAI_API_KEY`     | OpenAI プロファイルを使うレビュー用                                                      |
+| `ANTHROPIC_API_KEY`  | Anthropic プロファイルを使うレビュー用                                                   |
+| `GEMINI_API_KEY`     | Gemini プロファイルを使うレビュー用                                                      |
 | `REBUT_CONFIG`       | [設定例](../../../config.example.json)に合わせた JSON。`hostname` は実際の endpoint ホスト |
 | `AUTH_TOKENS`        | 安定した principal ID → 独立したランダムな 256-bit bearer の SHA-256 ダイジェスト          |
 | `ADMIN_TOKEN_SHA256` | プロファイル管理が必要な場合、別の管理者 bearer の SHA-256 ダイジェスト                    |
@@ -190,7 +213,7 @@ rebut setup --client codex --replace
 rebut doctor --connect
 ```
 
-endpoint 設定は Worker モードを選び、ローカル OpenAI キーではなく接続トークンを使います。env/Vaultwarden 項目と管理者認証は[設定](configuration.md)を参照してください。Worker デプロイと npm 更新は別の操作です。
+エンドポイントを設定すると Worker モードになります。クライアントは Worker アクセストークンで接続し、プロバイダーの API キーは Worker に設定します。env/Vaultwarden 項目と管理者認証は[設定](configuration.md)を参照してください。Worker デプロイと npm 更新は別の操作です。
 
 ## Claude API と Claude Code — 0.3.0
 

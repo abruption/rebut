@@ -23,7 +23,9 @@ Keep the settings file owned by your account with mode `0600`. The settings dire
 
 | Role                 | Keychain account / hidden-input command | Env                    | Default Vaultwarden item / setting key                |
 | -------------------- | --------------------------------------- | ---------------------- | ----------------------------------------------------- |
-| Local provider       | `openai-api-key` / `set api-key`        | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| Local OpenAI         | `openai-api-key` / `set api-key`        | `REBUT_OPENAI_API_KEY` | `Rebut — OpenAI API Key` / `vaultwarden-api-key-item` |
+| Local Anthropic      | `anthropic-api-key` / `set api-key`     | `REBUT_ANTHROPIC_API_KEY` | `Rebut — Anthropic API Key` / `vaultwarden-api-key-item` |
+| Local Gemini         | `gemini-api-key` / `set api-key`        | `REBUT_GEMINI_API_KEY` | `Rebut — Gemini API Key` / `vaultwarden-api-key-item` |
 | Worker access        | `codex-mcp-bearer` / `set token`        | `REBUT_TOKEN`          | `Rebut — MCP Access Token` / `vaultwarden-item`       |
 | Worker administrator | `codex-mcp-admin` / `set admin-token`   | `REBUT_ADMIN_TOKEN`    | `Rebut — MCP Admin Token` / `vaultwarden-admin-item`  |
 
@@ -69,17 +71,21 @@ In local and Worker modes, GPT-6.2 Astra and Claude Fable 5.2 profiles support u
 
 ## Gemini Developer API
 
+Gemini Developer API requires Rebut 0.7.0 or later. In Worker mode, update both the client and the Worker. [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon#pricing) requires an API key from a Google project with paid billing enabled.
+
 Create an explicit Gemini profile and select its ID with `rebut set profile gemini-neon` or `rebut collect --profile gemini-neon …`. Existing default profiles retain their providers. Use Gemini 4 Hydrogen (`gemini-4-hydrogen`) for development and Gemini 4 Neon (`gemini-4-neon`) for live review. Supported thinking levels are `low`, `medium`, and `high`.
 
 ```sh
 rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasoning low --max-output-tokens 1024 --input-usd-per-million 3 --output-usd-per-million 15 --price-version google-standard-2026-11
 ```
 
+The maximum output you can configure in a Rebut Gemini profile is **16,384 tokens**.
+
 Check the current [standard rates](https://aistudio.google.com/docs/pricing) before setting a profile. As of November 2026, the minimum accepted input and output rates per million tokens are $1.50/$7.50 for Hydrogen and $3/$15 for Neon. The output cap includes thinking. Rebut counts cached input at the full input rate and applies the usual request, spending, and concurrency limits. These limits govern Rebut’s reservations. When a finished response has verified usage above the output cap or reserved amount, Rebut settles the reported cost and returns `invalid_output` with `usage_over_cap`. An uncertain response keeps its reservation and concurrency slot. Google billing and automatic reload are managed separately.
 
 For local mode, select `rebut set provider gemini` before saving the key to Keychain with `rebut set api-key` or configuring the Vaultwarden item with `rebut set vaultwarden-api-key-item NAME`. The default item is `Rebut — Gemini API Key`. In env mode, supply `REBUT_GEMINI_API_KEY`. Re-register a local MCP host after changing the forwarded key variable. In Worker mode, put the API key in the Worker's `GEMINI_API_KEY` secret and keep using the existing Worker access token on the host.
 
-Upgrade the Worker and clients before selecting a Gemini profile. Older remote clients still see the existing OpenAI and Anthropic profiles. Gemini profiles that fall outside the current model or pricing policy appear disabled in the updated profile list. You can update or remove them using their current revision. Before rolling back the Worker or local CLI, disable Gemini profiles through the updated CLI and switch any saved Gemini preferences. Remove any Gemini seed profiles or provider-specific settings before using an older version.
+Remote CLI versions before 0.7.0 omit Gemini profiles from the list. See [diagnostics](operations.md#gemini-developer-api). Gemini profiles that fall outside the current model or pricing policy appear disabled in the updated profile list. You can update or remove them using their current revision. Before rolling back the Worker or local CLI, disable Gemini profiles through the updated CLI and switch any saved Gemini preferences. Remove any Gemini seed profiles or provider-specific settings before using an older version.
 
 ### Gemini 4 Carbon
 
@@ -94,6 +100,8 @@ rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reas
 Use `rebut collect --profile gemini-carbon` to select Carbon for one review or `rebut set profile gemini-carbon` to select it as your default review profile.
 
 ## Budgets
+
+All providers using the same local data directory or Worker share its budget and concurrency limits.
 
 | Setting                        | Default | Local command                       |
 | ------------------------------ | ------- | ----------------------------------- |
@@ -165,7 +173,7 @@ Select `rebut set provider anthropic`, then use the existing `rebut set api-key`
 
 `claude-medium` uses Claude Opus 5.5 / medium. Explicitly add `--provider anthropic` when creating an Anthropic profile. Omitting it preserves an existing active profile provider; new/disabled profiles default to OpenAI, independently of the key-selection preference. Legacy profiles without provider remain OpenAI. The frozen bundle profile determines the actual provider and key, so retain the original bundle/ID after preference changes.
 
-Each local/Worker ledger aggregates both providers under the same budget/concurrency limits. New requests retain `requested_provider` through reservation, completion, and errors; historical rows are unchanged. Missing thinking detail omits `reasoning_tokens`. Cache reads are conservatively charged at full base input rate; unexpected cache writes or nonstandard usage retain unknown reservations.
+New requests retain `requested_provider` through reservation, completion, and errors; historical rows are unchanged. Missing thinking detail omits `reasoning_tokens`. Cache reads are conservatively charged at full base input rate; unexpected cache writes or nonstandard usage retain unknown reservations.
 
 Claude uses the Messages API with standard tier/global geo and no tools or prompt caching. Workspace regional policies may reject a request; do not retry another key. Deploy Worker code with its existing OpenAI configuration, update clients, and only then add the `ANTHROPIC_API_KEY` secret and Anthropic profiles. Never forward administrator tokens to hosts.
 

@@ -137,6 +137,25 @@ rebut status review-001
 
 仅在用户明确选择付费审查后发起调用。响应为 `completed` 时，核对模型和输入哈希是否与冻结的审查包及配置档相符，并逐条核对原始证据。独立审查使用同一份材料，各审查方之间不共享结果。如果调用超时或结果为 `unknown`，请在同一后端查询原请求 ID，避免用新 ID 重试。参见[恢复流程](operations.md#unknown-恢复)。
 
+### 运行第一次 Gemini 审查
+
+使用 Rebut 0.7.0 或更高版本完成 [Gemini 密钥与配置档设置](configuration.md#gemini-developer-api)。在本地环境变量模式下，请分别为运行 CLI 的终端和 MCP 宿主进程设置 `REBUT_GEMINI_API_KEY`。使用 Worker 模式时，请更新客户端和 Worker，将 `GEMINI_API_KEY` 存入 Worker Secret，再用管理员令牌创建 Gemini 配置档。
+
+将 `src/example.ts` 替换成要审查的文件，将 `/protected/path` 替换成限制访问的目录。最后一条命令会向供应商提交审查，可能产生费用。
+
+```sh
+rebut profile list
+rebut collect --root . --request-id gemini-001 \
+  --requirements 'Preserve the current ordering' --profile gemini-neon \
+  -- src/example.ts > /protected/path/gemini-001.bundle.json
+```
+
+提交前请检查收集到的审查包。
+
+```sh
+rebut review --strict-exit < /protected/path/gemini-001.bundle.json
+```
+
 ### 用两个配置进行独立审查
 
 用户明确选择两次付费审查时，可在 Codex 或 Claude Code 中使用 `review_pair`。`first` 传入收集好的完整 schema 2 审查包，`second` 传入不同的 `request_id`、第二个 `profile` 和对应的 `provider`。例如，使用 `astra-medium` / `openai` 收集 `first`，再将 `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}` 传给 `second`。请用 `rebut profile list` 确认配置。
@@ -149,7 +168,9 @@ rebut status review-001
 
 ### 保存并并行运行审查组合
 
-用 `review_many` 将同一份材料发送给两个或三个配置。先用 `rebut preset set` 把组合保存在当前设备上，再用 `collect --preset` 明确选择组合。请把示例中的 `gemini-neon` 换成已启用的 Gemini 配置 ID。使用 `rebut preset list` 查看组合，使用 `rebut preset remove NAME` 删除组合。
+如需同时使用三个供应商，请先完成 [Gemini 密钥与配置档设置](configuration.md#gemini-developer-api)，并设置所选配置档对应的所有密钥。
+
+用 `review_many` 将同一份材料发送给两个或三个配置。先用 `rebut preset set` 把组合保存在当前设备上，再用 `collect --preset` 明确选择组合。请把示例中的 `gemini-neon` 换成已启用的 Gemini 配置档 ID。使用 `rebut preset list` 查看组合，使用 `rebut preset remove NAME` 删除组合。
 
 ```sh
 rebut profile list
@@ -174,8 +195,10 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 | Worker 秘密          | 内容                                                                                 |
 | -------------------- | ------------------------------------------------------------------------------------ |
-| `OPENAI_API_KEY`     | 自己的供应商密钥                                                                     |
-| `REBUT_CONFIG`       | 符合[配置示例](../../../config.example.json)的 JSON，`hostname` 为实际 endpoint 主机 |
+| `OPENAI_API_KEY`     | 用于 OpenAI 配置档的审查                                                        |
+| `ANTHROPIC_API_KEY`  | 用于 Anthropic 配置档的审查                                                     |
+| `GEMINI_API_KEY`     | 用于 Gemini 配置档的审查                                                        |
+| `REBUT_CONFIG`       | 符合[配置示例](../../../config.example.json)的 JSON，`hostname` 为实际端点的主机名 |
 | `AUTH_TOKENS`        | 稳定 principal ID → 独立随机 256 位 bearer 的 SHA-256 摘要                           |
 | `ADMIN_TOKEN_SHA256` | 需要管理配置档时，使用独立管理员 bearer 的 SHA-256 摘要                              |
 
@@ -190,7 +213,7 @@ rebut setup --client codex --replace
 rebut doctor --connect
 ```
 
-设置 endpoint 会选择 Worker 模式，使用接入令牌而非本地 OpenAI 密钥。env/Vaultwarden 项目及管理员凭据见[配置](configuration.md)。Worker 部署与 npm 更新是独立操作。
+设置端点后会启用 Worker 模式。客户端使用 Worker 访问令牌连接，供应商 API 密钥配置在 Worker 上。env/Vaultwarden 项目及管理员凭据见[配置](configuration.md)。Worker 部署与 npm 更新是独立操作。
 
 ## Claude API 与 Claude Code — 0.3.0
 
