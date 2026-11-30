@@ -147,6 +147,21 @@ rebut status review-001
 
 ローカルで異なるプロバイダーを使う場合、Rebut プロセスには両方のキーが必要です。環境変数を使ったホスト登録は、既定では優先プロバイダーの変数だけを渡します。
 
+### レビューの組み合わせを保存して並列実行する
+
+同じ資料を 2〜3 個のプロファイルに送るときは `review_many` を使います。`rebut preset set` で端末に組み合わせを保存し、`collect --preset` で使う組み合わせを指定します。例の `gemini-neon` は有効な Gemini プロファイル ID に置き換えてください。`rebut preset list` で一覧を表示し、`rebut preset remove NAME` で削除できます。
+
+```sh
+rebut profile list
+rebut preset set cross-check astra-medium claude-medium gemini-neon
+rebut collect --preset cross-check --root . --request-id review-003 \
+  --requirements 'Preserve the current ordering' -- src/example.ts
+```
+
+収集した JSON をそのまま `review_many` に渡してください。この例のリクエスト ID は `review-003`、`review-003.2`、`review-003.3` です。API 呼び出しごとに料金が発生する場合があるため、ユーザーがプロファイルを承認してから実行します。バックエンドは全件分の同時実行枠と見積もり費用を確保してから開始します。接続が切れた場合や結果に `ledger_unconfirmed` がある場合は、同じバックエンドの `review_status` で該当する ID の状態を確認してください。
+
+ローカルで 3 件を実行するときは `rebut set max-concurrent 3` を実行し、ホストを再起動します。Worker モードでは `review_many` 対応の Worker と必要な同時実行枠を用意してください。バックエンドには選んだプロバイダーすべての API キーが必要です。Codex の登録に `enabled_tools` の一覧がある場合は、そこに `review_many` を追加し、Codex を再起動してください。保存には Rebut の設定を書き込める環境が必要です。
+
 ## 任意の Worker デプロイ
 
 複数端末で予算・リクエスト台帳を共有する場合に使います。ソース、自分の Cloudflare アカウント、D1 が必要です。

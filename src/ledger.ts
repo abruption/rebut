@@ -12,6 +12,14 @@ export interface Limits {
   maxConcurrent: number;
   dailyRequests: number;
 }
+export interface Reservation {
+  id: string;
+  fingerprint: string;
+  hash: string;
+  profile: string;
+  amount: number;
+  metadata?: Record<string, unknown>;
+}
 export interface LedgerRow {
   principal: string;
   request_id: string;
@@ -130,75 +138,157 @@ export class Ledger {
     now = new Date(),
     initialMetadata?: Record<string, unknown>,
   ) {
+    const reservation = await this.reserveAll(
+      principal,
+      [{ id, fingerprint, hash, profile, amount, metadata: initialMetadata }],
+      limits,
+      now,
+    );
+    if (reservation.status === "acquired")
+      return { status: "acquired" as const, row: reservation.rows[0]! };
+    if (reservation.status === "existing")
+      return { status: "existing" as const, row: reservation.rows[0]! };
+    return { status: reservation.status };
+  }
+
+  async reserveAll(
+    principal: string,
+    requests: readonly Reservation[],
+    limits: Limits,
+    now = new Date(),
+  ) {
     const cycle = await this.monthlyCycle();
-    const claim = crypto.randomUUID(),
-      date = now.toISOString(),
-      day = date.slice(0, 10),
-      month = monthlyBudgetPeriod(now, cycle).key;
+    const claim = crypto.randomUUID();
+    const date = now.toISOString();
+    const day = date.slice(0, 10);
+    const month = monthlyBudgetPeriod(now, cycle).key;
+    const total = requests.reduce((sum, request) => sum + request.amount, 0);
     const cycleColumn = cycle ? ",monthly_cycle_day" : "";
     const cycleValue = cycle ? ",?" : "";
-    // One SQLite write statement: check aggregate budgets and insert under the same write lock.
-    // Limits are deployment-wide, so adding principals cannot multiply the allowed spend.
     let scheduleChanged = false;
+    let inserted: LedgerRow[] = [];
     try {
-      await this.db
+      // All checks and writes share a SQLite statement. A competing write
+      // cannot admit one member or make the group exceed deployment-wide caps.
+      const insert = await this.db
         .prepare(
-          `INSERT INTO requests
-   (principal,request_id,fingerprint,input_sha256,profile,claim,created_at,day,month,state,reserved_microusd,charged_microusd,metadata${cycleColumn})
-   SELECT ?,?,?,?,?,?,?,?,?,'reserved',?,?,?${cycleValue}
-   WHERE ? <= ?
-   AND (? = 0 OR COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE day=?),0)+? <= ?)
-   AND COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE month=?),0)+? <= ?
-   AND (SELECT COUNT(*) FROM requests WHERE state IN ('reserved','unknown')) < ?
-   AND (SELECT COUNT(*) FROM requests WHERE day=?) < ?
-   ON CONFLICT(principal,request_id) DO NOTHING`,
+          `WITH incoming(id, fingerprint, hash, profile, amount, metadata) AS
+              (VALUES ${requests.map(() => "(?,?,?,?,?,?)").join(",")})
+            INSERT INTO requests
+              (principal,request_id,fingerprint,input_sha256,profile,claim,created_at,day,month,state,reserved_microusd,charged_microusd,metadata${cycleColumn})
+            SELECT ?,id,fingerprint,hash,profile,?,?,?,?, 'reserved',amount,amount,metadata${cycleValue}
+            FROM incoming
+            WHERE NOT EXISTS (SELECT 1 FROM requests WHERE principal=? AND request_id IN (SELECT id FROM incoming))
+            AND (SELECT MAX(amount) FROM incoming) <= ?
+            AND (? = 0 OR COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE day=?),0)+? <= ?)
+            AND COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE month=?),0)+? <= ?
+            AND (SELECT COUNT(*) FROM requests WHERE state IN ('reserved','unknown'))+? <= ?
+            AND (SELECT COUNT(*) FROM requests WHERE day=?)+? <= ?
+            RETURNING *`,
         )
         .bind(
+          ...requests.flatMap((request) => [
+            request.id,
+            request.fingerprint,
+            request.hash,
+            request.profile,
+            request.amount,
+            request.metadata ? JSON.stringify(request.metadata) : null,
+          ]),
           principal,
-          id,
-          fingerprint,
-          hash,
-          profile,
           claim,
           date,
           day,
           month,
-          amount,
-          amount,
-          initialMetadata ? JSON.stringify(initialMetadata) : null,
           ...(cycle ? [cycle.start_day] : []),
-          amount,
+          principal,
           limits.requestMicrousd,
           limits.dailyMicrousd,
           day,
-          amount,
+          total,
           limits.dailyMicrousd,
           month,
-          amount,
+          total,
           limits.monthlyMicrousd,
+          requests.length,
           limits.maxConcurrent,
           day,
+          requests.length,
           limits.dailyRequests,
         )
-        .run();
+        .all<LedgerRow>();
+      if (!insert.success) throw Error("RESERVATION_UNAVAILABLE");
+      inserted = insert.results;
     } catch (error) {
       if (
-        !(error instanceof Error) ||
-        !error.message.includes("budget_schedule_changed")
-      )
-        throw error;
-      scheduleChanged = true;
+        error instanceof Error &&
+        error.message.includes("budget_schedule_changed")
+      ) {
+        scheduleChanged = true;
+      } else {
+        // A failed response may follow a committed write. Recover only after
+        // reading the complete ordered claim made by this invocation.
+        const recovered = await this.findReservations(
+          principal,
+          requests,
+        ).catch(() => {
+          throw error;
+        });
+        if (!recovered) throw error;
+        if (
+          recovered.status === "existing" &&
+          recovered.rows.every(
+            (row) => row.claim === claim && row.state === "reserved",
+          )
+        )
+          return { status: "acquired" as const, rows: recovered.rows };
+        return recovered;
+      }
     }
-    const row = await this.get(principal, id);
-    if (!row)
+    if (inserted.length) {
+      const byId = new Map(inserted.map((row) => [row.request_id, row]));
+      if (
+        byId.size !== requests.length ||
+        inserted.length !== requests.length ||
+        requests.some(({ id }) => byId.get(id)?.claim !== claim)
+      )
+        throw Error("RESERVATION_INCOMPLETE");
       return {
+        status: "acquired" as const,
+        rows: requests.map(({ id }) => byId.get(id)!),
+      };
+    }
+    const existing = await this.findReservations(principal, requests);
+    return (
+      existing ?? {
         status: scheduleChanged
           ? ("budget_schedule_changed" as const)
           : ("limit_exceeded" as const),
-      };
-    if (row.fingerprint !== fingerprint) return { status: "conflict" as const };
-    if (row.claim !== claim) return { status: "existing" as const, row };
-    return { status: "acquired" as const, row };
+      }
+    );
+  }
+
+  async findReservations(
+    principal: string,
+    requests: readonly Pick<Reservation, "id" | "fingerprint">[],
+  ) {
+    const found = await this.db
+      .prepare(
+        `SELECT * FROM requests WHERE principal=? AND request_id IN (${requests.map(() => "?").join(",")})`,
+      )
+      .bind(principal, ...requests.map(({ id }) => id))
+      .all<LedgerRow>();
+    if (!found.success) throw Error("RESERVATION_UNAVAILABLE");
+    if (!found.results.length) return undefined;
+    const byId = new Map(found.results.map((row) => [row.request_id, row]));
+    const rows: LedgerRow[] = [];
+    for (const request of requests) {
+      const row = byId.get(request.id);
+      if (!row || row.fingerprint !== request.fingerprint)
+        return { status: "conflict" as const };
+      rows.push(row);
+    }
+    return { status: "existing" as const, rows };
   }
   async finish(
     principal: string,
@@ -218,7 +308,8 @@ export class Ledger {
       .bind(
         state,
         state === "unknown" ? 1 : 0,
-        "requested_provider" in metadata && metadata.requested_provider === "gemini"
+        "requested_provider" in metadata &&
+          metadata.requested_provider === "gemini"
           ? (cost ?? null)
           : null,
         cost ?? null,

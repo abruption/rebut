@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import {
   mkdir,
+  readdir,
   rename,
   unlink,
   lstat,
@@ -17,6 +18,12 @@ import { LimitsSchema } from "../config.js";
 import { validateEndpoint } from "./connection.js";
 export type McpClient = "codex" | "claude";
 const ProfileId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
+const PresetName = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/);
+export const ReviewPresetSchema = z.strictObject({
+  name: PresetName,
+  profiles: z.array(ProfileId).min(2).max(3).refine((ids) => new Set(ids).size === ids.length),
+});
+type ReviewPreset = z.infer<typeof ReviewPresetSchema>;
 const SecretItem = z.string().min(1).max(200)
   .refine((s) => !/[\x00-\x1f\x7f]/.test(s)).optional();
 export const SettingsSchema = z
@@ -255,7 +262,7 @@ async function openSettingsFile(
   }
 }
 
-async function readSettingsSource(path: string): Promise<string | undefined> {
+async function readSettingsSource(path: string, allowRemoval = false): Promise<string | undefined> {
   try {
     await lstat(path);
   } catch (error) {
@@ -266,8 +273,8 @@ async function readSettingsSource(path: string): Promise<string | undefined> {
   let file: FileHandle | undefined;
   try {
     directory = await inspectDirectory(dirname(path));
-    const opened = await openSettingsFile(path, directory);
-    if (!opened) unsafeSettings();
+    const opened = await openSettingsFile(path, directory, allowRemoval);
+    if (!opened) return undefined;
     file = opened.handle;
     const source = await file.readFile("utf8");
     const current = await file.stat();
@@ -305,8 +312,84 @@ export async function readSettings(): Promise<Settings> {
 export async function writeSettings(value: Settings): Promise<void> {
   const checked = SettingsSchema.parse(value);
   if (checked.endpoint) validateEndpoint(checked.endpoint);
-  const path = settingsPath(),
-    dir = dirname(path);
+  await writeSettingsSource(settingsPath(), checked);
+}
+
+function reviewPresetsDirectory() {
+  return join(dirname(settingsPath()), "review-presets");
+}
+function reviewPresetPath(name: string) {
+  if (!PresetName.safeParse(name).success) throw Error("REVIEW_PRESET_NAME_INVALID");
+  return join(reviewPresetsDirectory(), name + ".json");
+}
+
+export class ReviewPresetError extends Error {
+  constructor(name: string) {
+    super(`Review preset "${name}" is invalid. Use rebut preset set or rebut preset remove with this name.`);
+  }
+}
+
+export async function readReviewPreset(name: string): Promise<ReviewPreset | undefined> {
+  const source = await readSettingsSource(reviewPresetPath(name), true);
+  if (source === undefined) return undefined;
+  try {
+    const preset = ReviewPresetSchema.parse(JSON.parse(source));
+    if (preset.name !== name) throw Error();
+    return preset;
+  } catch {
+    throw new ReviewPresetError(name);
+  }
+}
+
+export async function listReviewPresets() {
+  const path = reviewPresetsDirectory();
+  try {
+    await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return unsafeSettings();
+  }
+  const directory = await inspectDirectory(path);
+  try {
+    const names = (await readdir(path))
+      .filter((file) => file.endsWith(".json") && PresetName.safeParse(file.slice(0, -5)).success)
+      .sort();
+    await verifyDirectory(directory);
+    const presets = await Promise.all(names.map((file) => readReviewPreset(file.slice(0, -5))));
+    return presets.filter((preset) => preset !== undefined);
+  } finally {
+    await directory.handle.close().catch(() => {});
+  }
+}
+
+export async function writeReviewPreset(preset: ReviewPreset) {
+  const checked = ReviewPresetSchema.parse(preset);
+  await writeSettingsSource(reviewPresetPath(checked.name), checked);
+}
+
+export async function removeReviewPreset(name: string) {
+  const path = reviewPresetPath(name);
+  try {
+    await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return unsafeSettings();
+  }
+  const directory = await inspectDirectory(dirname(path));
+  try {
+    const opened = await openSettingsFile(path, directory, true);
+    if (!opened) return false;
+    await opened.handle.close();
+    await verifyDirectory(directory);
+    await unlink(path);
+    return true;
+  } finally {
+    await directory.handle.close().catch(() => {});
+  }
+}
+
+async function writeSettingsSource(path: string, checked: unknown): Promise<void> {
+  const dir = dirname(path);
   currentUid();
   await createSettingsDirectory(dir);
   const temporary = join(dir, ".config-" + randomUUID() + ".tmp");

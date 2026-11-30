@@ -147,6 +147,21 @@ Codex나 Claude Code에서 사용자가 API 비용이 드는 두 프로필 검�
 
 이 도구는 로컬과 Worker 모드의 Rebut 클라이언트에서 제공됩니다. 기존 Codex 등록은 `rebut setup --client codex --replace`로 갱신하고 호스트를 다시 시작하세요. Claude Code는 호스트를 다시 시작해 도구 목록을 갱신하세요. 로컬에서 서로 다른 공급자를 쓰려면 Rebut 프로세스가 두 키에 모두 접근할 수 있어야 합니다. 환경변수 방식의 호스트 등록은 기본적으로 선호 공급자의 변수만 전달합니다.
 
+### 리뷰 조합 저장과 병렬 실행
+
+같은 자료를 두세 프로필에 보낼 때는 `review_many`를 사용하세요. `rebut preset set`으로 이 기기에 조합을 저장하고, 호출할 때 `collect --preset`으로 선택합니다. 예시의 `gemini-neon`은 활성화된 Gemini 프로필 ID로 바꾸세요. `rebut preset list`로 조합을 확인하고 `rebut preset remove NAME`으로 삭제할 수 있어요.
+
+```sh
+rebut profile list
+rebut preset set cross-check astra-medium claude-medium gemini-neon
+rebut collect --preset cross-check --root . --request-id review-003 \
+  --requirements 'Preserve the current ordering' -- src/example.ts
+```
+
+수집한 JSON을 그대로 `review_many`의 인자로 전달하세요. 이 예시의 요청 ID는 `review-003`, `review-003.2`, `review-003.3`이에요. 공급자 호출마다 비용이 발생하므로 선택한 프로필을 사용자가 승인한 뒤에 실행하세요. 전체 건수와 예상 비용을 한꺼번에 예약할 수 있을 때 실행을 시작합니다. 연결이 끊기거나 결과에 `ledger_unconfirmed`가 있으면 같은 백엔드에서 해당 ID를 `review_status`로 확인하세요.
+
+로컬에서는 `rebut set max-concurrent 3`으로 세 자리를 마련한 뒤 호스트를 다시 시작하세요. Worker 모드에서는 `review_many`를 제공하는 Worker와 그에 맞는 동시 실행 한도가 필요해요. 실행 환경에 선택한 공급자의 키가 모두 있어야 합니다. 기존 Codex 설정에 `enabled_tools` 목록이 있다면 그 목록에 `review_many`를 추가한 뒤 Codex를 다시 시작하세요. 조합을 저장할 때는 Rebut 설정 파일에 쓸 수 있는 환경이 필요해요.
+
 ## 선택적 Worker 배포
 
 여러 기기에서 예산과 요청 기록을 공유할 때 사용합니다. 소스 체크아웃과 자신의 Cloudflare 계정·D1이 필요합니다.

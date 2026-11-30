@@ -47,7 +47,7 @@ export async function verifyNpxRuntime({ archive, directory, npm, env }) {
     const { tools } = await client.listTools({}, timeout);
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
-      ["review", "review_pair", "review_status"],
+      ["review", "review_many", "review_pair", "review_status"],
     );
   } finally {
     await client.close();

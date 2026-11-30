@@ -52,6 +52,7 @@ export class CodexSetupError extends Error {
 
 type Table = Record<string, unknown>;
 const STARTUP_TIMEOUT_SECONDS = 60;
+const LEGACY_TOOLS = ["review", "review_status", "review_pair"] as const;
 function table(value: unknown): value is Table {
   return (
     value !== null &&
@@ -88,7 +89,7 @@ function desired(options: CodexSetupOptions): Table {
     args: [resolve(options.entrypoint), "mcp", "--client", "codex"],
     startup_timeout_sec: STARTUP_TIMEOUT_SECONDS,
     tool_timeout_sec: CODEX_TOOL_TIMEOUT_SECONDS,
-    enabled_tools: ["review", "review_status", "review_pair"],
+    enabled_tools: [...LEGACY_TOOLS, "review_many"],
     ...(envVars.length > 0 ? { env_vars: envVars } : {}),
     ...(options.configDir !== undefined
       ? { env: { REBUT_CONFIG_DIR: resolve(options.configDir) } }
@@ -150,9 +151,14 @@ function matchesRemoval(existing: unknown, desired: Table, entrypoint: string) {
     !(localEnvVars(existingVars) && localEnvVars(desiredVars))
   )
     return false;
-  return (
-    equivalent(registered, expected) ||
-    equivalent(registered, { ...expected, args: [resolve(entrypoint), "mcp"] })
+  const registrations = [
+    expected,
+    { ...expected, args: [resolve(entrypoint), "mcp"] },
+  ];
+  return registrations.some(
+    (shape) =>
+      equivalent(registered, shape) ||
+      equivalent(registered, { ...shape, enabled_tools: LEGACY_TOOLS }),
   );
 }
 

@@ -395,6 +395,7 @@ try {
   const tools = await client.listTools({}, callOptions);
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
     "review",
+    "review_many",
     "review_pair",
     "review_status",
   ]);

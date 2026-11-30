@@ -6,6 +6,12 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   readSettings,
+  readReviewPreset,
+  listReviewPresets,
+  writeReviewPreset,
+  removeReviewPreset,
+  ReviewPresetSchema,
+  ReviewPresetError,
   writeSettings,
   settingsPath,
   executionMode,
@@ -81,6 +87,9 @@ rebut set admin-token [--stdin]
 rebut profile list
 rebut profile set ID [--provider openai|anthropic|gemini] --model MODEL --reasoning EFFORT --max-output-tokens N --input-usd-per-million USD --output-usd-per-million USD --price-version VERSION [--if-revision N]
 rebut profile remove ID [--if-revision N]
+rebut preset list
+rebut preset set NAME PROFILE PROFILE [PROFILE]
+rebut preset remove NAME
 rebut set token [--stdin]        Hidden input; never pass a token as an argument
 rebut setup --client codex|claude [--codex-home PATH | --claude-config PATH] [--replace]
 rebut setup --check --client codex|claude [--codex-home PATH | --claude-config PATH]  Inspect the registered launcher
@@ -91,7 +100,7 @@ rebut doctor [--connect] [--provider] [--client codex|claude]         Check sele
 rebut status --pending           Reserved/unknown metadata for the selected backend
 rebut status REQUEST_ID          Free metadata query
 rebut review [--strict-exit]     Explicit paid review from JSON on stdin; strict mode requires a completed review body for exit 0
-rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID] [--client codex|claude] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
+rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID | --preset NAME] [--client codex|claude] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
 rebut help [COMMAND [SUBCOMMAND]]
 rebut --version
 
@@ -597,6 +606,25 @@ export async function runCli(args: string[]): Promise<void> {
     );
     return;
   }
+  if (command === "preset") {
+    const [action, name, ...profiles] = rest;
+    if (action === "list" && rest.length === 1) {
+      output(await listReviewPresets());
+    } else if (action === "set") {
+      const parsed = ReviewPresetSchema.safeParse({ name, profiles });
+      if (!parsed.success)
+        throw new CliError("Use rebut preset set NAME PROFILE PROFILE [PROFILE] with a lowercase name and distinct profile IDs.");
+      await writeReviewPreset(parsed.data);
+      output(parsed.data);
+    } else if (action === "remove" && name !== undefined && rest.length === 2) {
+      if (!await removeReviewPreset(name))
+        throw new CliError("Review preset does not exist.");
+      output({ removed: name });
+    } else {
+      throw new CliError("Use rebut preset list, set or remove.");
+    }
+    return;
+  }
   if (command === "collect") {
     const p = options(
       rest,
@@ -605,6 +633,7 @@ export async function runCli(args: string[]): Promise<void> {
         "request-id": { type: "string" },
         requirements: { type: "string" },
         profile: { type: "string" },
+        preset: { type: "string" },
         client: { type: "string" },
         "output-schema": { type: "string" },
         "criterion-id": { type: "string", multiple: true },
@@ -641,6 +670,43 @@ export async function runCli(args: string[]): Promise<void> {
       throw new CliError("Use 1 to 12 --criterion-id ID options for output schema 2 (IDs of up to 40 characters).");
     // Resolve the current profile metadata while collecting, then freeze its supplier.
     const client = selectedClient(p.values.client);
+    const requestId = p.values["request-id"] as string;
+    const collectInput = (id: string, chosen: { id: string; provider: ReturnType<typeof profileProvider> }) =>
+      collect(
+        p.values.root as string,
+        p.positionals,
+        p.values.requirements as string,
+        id,
+        chosen.id,
+        chosen.provider,
+        resultFormat?.data,
+      );
+    const presetName = p.values.preset;
+    if (presetName !== undefined) {
+      if (p.values.profile !== undefined)
+        throw new CliError("Choose --profile or --preset.");
+      if (
+        !ReviewInputSchema.shape.request_id.safeParse(requestId).success ||
+        !ReviewInputSchema.shape.request_id.safeParse(requestId + ".3").success
+      )
+        throw new CliError("Use a valid request ID of up to 78 characters with --preset.");
+      const preset = await readReviewPreset(presetName as string);
+      if (!preset) throw new CliError("Review preset does not exist.");
+      const records = await readProfiles();
+      const [first, ...others] = preset.profiles.map((profile) => {
+        const id = resolveProfile(records, { profile });
+        const selected = records.find((record) => record.id === id)!;
+        return { profile: id, provider: profileProvider(selected.profile!) };
+      });
+      output({
+        first: await collectInput(requestId, { id: first!.profile, provider: first!.provider }),
+        others: others.map((reviewer, index) => ({
+          ...reviewer,
+          request_id: requestId + "." + (index + 2),
+        })),
+      });
+      return;
+    }
     if (
       !client &&
       p.values.profile === undefined &&
@@ -654,33 +720,25 @@ export async function runCli(args: string[]): Promise<void> {
       p.values.profile as string | undefined,
       client,
     );
-    output(
-      await collect(
-        p.values.root as string,
-        p.positionals,
-        p.values.requirements as string,
-        p.values["request-id"] as string,
-        chosen.id,
-        chosen.provider,
-        resultFormat?.data,
-      ),
-    );
+    output(await collectInput(requestId, chosen));
     return;
   }
-  async function preferred(explicitProfile?: string, client?: McpClient) {
-    const selectedProfile =
-      explicitProfile ?? (client && settings.clientProfiles?.[client]);
+  async function readProfiles() {
     if (mode === "worker" && !settings.endpoint)
       throw new CliError(
         "Set the Worker endpoint before selecting server models.",
       );
-    const records =
-      mode === "local"
-        ? await withLocal((runtime) => runtime.profiles.list())
-        : await listProfiles({
-            endpoint: settings.endpoint!,
-            loadToken: () => loadToken(settings),
-          });
+    return mode === "local"
+      ? withLocal((runtime) => runtime.profiles.list())
+      : listProfiles({
+          endpoint: settings.endpoint!,
+          loadToken: () => loadToken(settings),
+        });
+  }
+  async function preferred(explicitProfile?: string, client?: McpClient) {
+    const selectedProfile =
+      explicitProfile ?? (client && settings.clientProfiles?.[client]);
+    const records = await readProfiles();
     const model =
       settings.defaultModel ??
       records.find(
@@ -1016,7 +1074,7 @@ export async function runCli(args: string[]): Promise<void> {
   throw new CliError("Unknown command. Run rebut --help.");
 }
 export function safeError(error: unknown): string {
-  if (error instanceof CliError || error instanceof UpdateError)
+  if (error instanceof CliError || error instanceof UpdateError || error instanceof ReviewPresetError)
     return error.message;
   if (
     error instanceof CodexSetupError ||
@@ -1043,6 +1101,7 @@ export function safeError(error: unknown): string {
     INVALID_REVIEW_RESULT_FORMAT:
       "Each --criterion-id must appear once at the start of a nonempty ID: text line in the requirements.",
     SETTINGS_INVALID: "Invalid local settings file.",
+    REVIEW_PRESET_NAME_INVALID: "Use a lowercase review preset name of up to 64 characters.",
     SETTINGS_UNSAFE:
       process.platform === "win32"
         ? "Windows local mode requires a private REBUT_CONFIG_DIR without config.json. Set the provider API key in the environment (REBUT_OPENAI_API_KEY for OpenAI). Commands that write Rebut settings are unavailable on Windows."

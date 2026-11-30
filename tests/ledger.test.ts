@@ -2,7 +2,10 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { Ledger, type Limits } from "../src/ledger.js";
-function setup(beforeRun?: (sql: string) => Promise<void>) {
+function setup(
+  beforeRun?: (sql: string) => Promise<void>,
+  afterWrite?: (sql: string, rows: unknown[]) => unknown[] | void,
+) {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync("migrations/0001_ledger.sql", "utf8"));
   function prepare(sql: string) {
@@ -14,6 +17,11 @@ function setup(beforeRun?: (sql: string) => Promise<void>) {
       },
       async first() {
         return db.prepare(sql).get(...(args as never[])) ?? null;
+      },
+      async all() {
+        if (beforeRun) await beforeRun(sql);
+        const results = db.prepare(sql).all(...(args as never[]));
+        return { success: true, results: afterWrite?.(sql, results) ?? results };
       },
       async run() {
         if (beforeRun) await beforeRun(sql);
@@ -145,7 +153,7 @@ describe("monthly budget opt-in", () => {
   it("rejects a reservation that read the default just before activation", async () => {
     let activate: (() => Promise<unknown>) | undefined;
     const { ledger, db } = setup(async (sql) => {
-      if (!sql.startsWith("INSERT INTO requests") || !activate) return;
+      if (!sql.includes("INSERT INTO requests") || !activate) return;
       const switchCycle = activate;
       activate = undefined;
       await switchCycle();
@@ -293,4 +301,136 @@ it("keeps the full unknown reservation and accounts for any verified overage", a
   } finally {
     db.close();
   }
+});
+
+const groupReservations = (prefix = "group") =>
+  [1, 2, 3].map((entry) => ({
+    id: prefix + entry,
+    fingerprint: prefix,
+    hash: "hash",
+    profile: "p" + entry,
+    amount: 30,
+  }));
+
+describe("group admission", () => {
+  it.each([
+    { requestMicrousd: 29 },
+    { dailyMicrousd: 89 },
+    { monthlyMicrousd: 89 },
+    { maxConcurrent: 2 },
+    { dailyRequests: 2 },
+  ])(
+    "rolls back all members when a shared or individual cap fails: %j",
+    async (cap) => {
+      const { ledger, db } = setup();
+      const requests = groupReservations();
+      expect(
+        await ledger.reserveAll("a", requests, { ...limits, ...cap }, date),
+      ).toEqual({ status: "limit_exceeded" });
+      expect(
+        db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count,
+      ).toBe(0);
+    },
+  );
+
+  it("admits exactly one group across racing principals and replays exactly that group", async () => {
+    const { ledger, db } = setup();
+    const requests = groupReservations();
+    const boundary = {
+      ...limits,
+      dailyMicrousd: 0,
+      monthlyMicrousd: 90,
+      dailyRequests: 3,
+    };
+    const results = await Promise.all([
+      ledger.reserveAll("a", requests, boundary, date),
+      ledger.reserveAll("a", requests, boundary, date),
+      ledger.reserveAll("b", requests, boundary, date),
+    ]);
+    expect(results.map(({ status }) => status)).toEqual([
+      "acquired",
+      "existing",
+      "limit_exceeded",
+    ]);
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count,
+    ).toBe(3);
+  });
+
+  it("recovers its complete claim after a post-commit response failure", async () => {
+    let fail = true;
+    const { ledger, db } = setup(undefined, (sql) => {
+      if (fail && sql.includes("INSERT INTO requests")) {
+        fail = false;
+        throw Error("simulated lost write response");
+      }
+    });
+    const requests = groupReservations();
+    expect((await ledger.reserveAll("a", requests, limits, date)).status).toBe(
+      "acquired",
+    );
+    expect((await ledger.reserveAll("a", requests, limits, date)).status).toBe(
+      "existing",
+    );
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count,
+    ).toBe(3);
+  });
+
+  it("fails closed if the database reports only part of an acquired group", async () => {
+    const { ledger } = setup(undefined, (sql, rows) => {
+      if (sql.includes("INSERT INTO requests") && rows.length) return rows.slice(1);
+    });
+    const requests = groupReservations();
+    await expect(ledger.reserveAll("a", requests, limits, date)).rejects.toThrow(
+      "RESERVATION_INCOMPLETE",
+    );
+    expect((await ledger.reserveAll("a", requests, limits, date)).status).toBe("existing");
+  });
+
+  it("does not write any of the other rows when an existing single request owns one ID", async () => {
+    const { ledger, db } = setup();
+    const requests = groupReservations();
+    await ledger.reserve(
+      "a",
+      requests[1]!.id,
+      "single",
+      "hash",
+      "p2",
+      1,
+      limits,
+      date,
+    );
+    expect(await ledger.reserveAll("a", requests, limits, date)).toEqual({
+      status: "conflict",
+    });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count,
+    ).toBe(1);
+  });
+
+  it("rolls back the entire group when the monthly cycle changes before the write", async () => {
+    let activate: (() => Promise<unknown>) | undefined;
+    const { ledger, db } = setup(async (sql) => {
+      if (!sql.includes("INSERT INTO requests") || !activate) return;
+      const switchCycle = activate;
+      activate = undefined;
+      await switchCycle();
+    });
+    db.exec(readFileSync("migrations/0003_budget_cycle.sql", "utf8"));
+    activate = () => ledger.scheduleMonthlyCycle(15, date);
+    const requests = groupReservations();
+    expect(await ledger.reserveAll("a", requests, limits, date)).toEqual({
+      status: "budget_schedule_changed",
+    });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count,
+    ).toBe(0);
+    expect((await ledger.reserveAll("a", requests, limits, date)).status).toBe(
+      "acquired",
+    );
+    expect(
+      db.prepare("SELECT DISTINCT monthly_cycle_day FROM requests").all(),
+    ).toEqual([{ monthly_cycle_day: 15 }]);
+  });
 });

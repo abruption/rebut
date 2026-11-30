@@ -1250,3 +1250,40 @@ it("requires an explicit Gemini profile and forwards only the dedicated local en
     expect(codex.mcp_servers.rebut.env_vars).toEqual(["REBUT_GEMINI_API_KEY", "REBUT_LOCAL_BUDGET_LIMITS"]);
     expect(claude.mcpServers.rebut.env.REBUT_GEMINI_API_KEY).toBe("${REBUT_GEMINI_API_KEY:-}");
   }), 20_000);
+
+it("saves review presets separately and pins every selected provider on collection", async () =>
+  fixture(async (dir) => {
+    const source = join(dir, "sample.ts");
+    await writeFile(source, "export const value = 1;\n");
+    const result = cli(dir, ["preset", "set", "cross-check", "astra-medium", "claude-medium", "luna-test"]);
+    expect(result.status, result.stderr).toBe(0);
+    const saved = {
+      name: "cross-check",
+      profiles: ["astra-medium", "claude-medium", "luna-test"],
+    };
+    expect(JSON.parse(result.stdout)).toEqual(saved);
+    expect(JSON.parse(cli(dir, ["preset", "list"]).stdout)).toEqual([saved]);
+    await expect(stat(join(dir, "settings/config.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(join(dir, "settings/review-presets/cross-check.json"))).mode & 0o777).toBe(0o600);
+
+    const collectPreset = (id: string, selectors: string[]) =>
+      cli(dir, ["collect", "--root", dir, "--request-id", id, "--requirements", "Preserve value",
+        "--preset", "cross-check", ...selectors, "--", "sample.ts"]);
+    const collected = collectPreset("synthetic-preset", ["--client", "claude"]);
+    expect(collected.status, collected.stderr).toBe(0);
+    const bundle = JSON.parse(collected.stdout);
+    expect(bundle.first).toMatchObject({ request_id: "synthetic-preset", profile: "astra-medium", provider: "openai" });
+    expect(bundle.first.input_sha256).toBe(await inputHash(bundle.first));
+    expect(bundle.others).toEqual([
+      { request_id: "synthetic-preset.2", profile: "claude-medium", provider: "anthropic" },
+      { request_id: "synthetic-preset.3", profile: "luna-test", provider: "openai" },
+    ]);
+
+    expect(collectPreset("x".repeat(79), []).stderr).toContain("up to 78");
+    expect(collectPreset("synthetic", ["--profile", "astra-medium"]).stderr).toContain("Choose --profile or --preset.");
+    expect(cli(dir, ["preset", "set", "cross-check", "astra-medium", "astra-medium"]).status).toBe(1);
+    expect(cli(dir, ["preset", "set", "cross-check", "astra-medium", "missing-profile"]).status).toBe(0);
+    expect(collectPreset("synthetic", []).status).toBe(1);
+    expect(cli(dir, ["preset", "remove", "cross-check"]).status).toBe(0);
+    expect(JSON.parse(cli(dir, ["preset", "list"]).stdout)).toEqual([]);
+  }), 15000);

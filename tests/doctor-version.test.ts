@@ -91,6 +91,7 @@ it("source doctor handshakes with the fixture package version and preserves tool
       "review",
       "review_status",
       "review_pair",
+      "review_many",
     ]);
     await rm(marker);
     const missingKey = run(["doctor", "--connect"], false);

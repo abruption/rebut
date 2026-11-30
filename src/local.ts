@@ -13,10 +13,12 @@ import {
   type Provider,
   type ReviewInput,
 } from "./contracts.js";
+import { ReviewManySchema, REVIEW_MANY_GUIDANCE } from "./review-many.js";
 import { registerReviewPair } from "./client/review-pair.js";
 import { applySpendOverrides, LOCAL_BUDGET_ENV, parseConfig } from "./config.js";
 import {
   handleReview,
+  handleReviewMany,
   pendingMetadata,
   statusMetadata,
   ProviderKeyUnavailable,
@@ -200,6 +202,26 @@ export async function openLocalRuntime(
   const providerFetch = options.fetcher ?? http.fetch;
   const active = new Set<Promise<object>>();
   let closing: Promise<void> | undefined;
+  async function runLocalReview(
+    handler: typeof handleReview | typeof handleReviewMany,
+    raw: unknown,
+    signal?: AbortSignal,
+  ) {
+    if (shutdown.signal.aborted) throw Error("LOCAL_RUNTIME_CLOSED");
+    const work = handler(raw, PRINCIPAL, env, {
+      fetcher: providerFetch,
+      loadApiKey:
+        options.loadApiKey ??
+        ((provider) => loadToken(settings, "provider", provider)),
+      signal: AbortSignal.any([shutdown.signal, ...(signal ? [signal] : [])]),
+    });
+    active.add(work);
+    try {
+      return await work;
+    } finally {
+      active.delete(work);
+    }
+  }
   return {
     path,
     config,
@@ -211,22 +233,10 @@ export async function openLocalRuntime(
         return ledger.monthlyCycleSetting(day);
       return ledger.scheduleMonthlyCycle(day, now);
     },
-    async review(raw: unknown, signal?: AbortSignal) {
-      if (shutdown.signal.aborted) throw Error("LOCAL_RUNTIME_CLOSED");
-      const work = handleReview(raw, PRINCIPAL, env, {
-        fetcher: providerFetch,
-        loadApiKey:
-          options.loadApiKey ??
-          ((provider) => loadToken(settings, "provider", provider)),
-        signal: AbortSignal.any([shutdown.signal, ...(signal ? [signal] : [])]),
-      });
-      active.add(work);
-      try {
-        return await work;
-      } finally {
-        active.delete(work);
-      }
-    },
+    review: (raw: unknown, signal?: AbortSignal) =>
+      runLocalReview(handleReview, raw, signal),
+    reviewMany: (raw: unknown, signal?: AbortSignal) =>
+      runLocalReview(handleReviewMany, raw, signal),
     pending: () => pendingMetadata(ledger, PRINCIPAL),
     async status(id: string) {
       const row = await ledger.get(PRINCIPAL, id);
@@ -343,6 +353,25 @@ export async function localMcpServer(
     },
   );
   registerReviewPair(server, review, runtime.config.limits.maxConcurrent);
+  server.registerTool(
+    "review_many",
+    { description: REVIEW_MANY_GUIDANCE, inputSchema: ReviewManySchema },
+    async (input, extra) => {
+      try {
+        return toolResult(await runtime.reviewMany(input, extra.mcpReq.signal));
+      } catch (error) {
+        return {
+          isError: true,
+          ...toolResult({
+            status: error instanceof ProviderKeyUnavailable
+              ? "provider_key_unavailable"
+              : "request_failed",
+            message: "Check review_status for every original request ID before any further paid invocation.",
+          }),
+        };
+      }
+    },
+  );
   return server;
 }
 export async function serveLocalStdio(settings: Settings, client?: McpClient) {

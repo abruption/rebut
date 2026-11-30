@@ -145,6 +145,21 @@ Both requests use the same evidence, with each input hash pinned to its provider
 
 The tool is available in the Rebut client in local and Worker modes. For an existing Codex registration, run `rebut setup --client codex --replace` and restart the host. Restart Claude Code to refresh the tool list. When local reviewers use different providers, the Rebut process needs both keys. Environment-based host registration forwards only the preferred provider variable by default.
 
+### Save and run a review combination
+
+Use `review_many` to send the same material to two or three profiles. Save the combination on this device with `rebut preset set` and select it explicitly with `collect --preset`. Replace `gemini-neon` with your enabled Gemini profile ID. Use `rebut preset list` to view combinations and `rebut preset remove NAME` to delete one.
+
+```sh
+rebut profile list
+rebut preset set cross-check astra-medium claude-medium gemini-neon
+rebut collect --preset cross-check --root . --request-id review-003 \
+  --requirements 'Preserve the current ordering' -- src/example.ts
+```
+
+Pass the collected JSON as the arguments to `review_many`. The example uses the request IDs `review-003`, `review-003.2`, and `review-003.3`. Each provider call can incur charges. Run the group after the user approves the selected profiles. The backend starts the reviews after reserving capacity and estimated cost for the entire group. If the connection drops or the result lists `ledger_unconfirmed` IDs, check the affected request IDs with `review_status` on the same backend.
+
+For three local reviews, set `rebut set max-concurrent 3` and restart the host. Worker mode needs a Worker that offers `review_many` and has enough capacity. The backend needs keys for every selected provider. If your Codex registration has an `enabled_tools` list, add `review_many` to that list and restart Codex. Saving combinations requires a platform that supports writing Rebut settings.
+
 ## Optional Worker deployment
 
 Use a Worker to share budgets and request history across devices. Deployment requires a source checkout, your Cloudflare account, and D1.

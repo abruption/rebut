@@ -1,5 +1,6 @@
 import {
   handleReview,
+  handleReviewMany,
   pendingMetadata,
   statusMetadata,
   sha256,
@@ -11,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { ReviewInputSchema } from "./contracts.js";
+import { ReviewManySchema, REVIEW_MANY_GUIDANCE } from "./review-many.js";
 import { Ledger } from "./ledger.js";
 import { validMonthlyStartDay } from "./budget-cycle.js";
 import { parseConfig } from "./config.js";
@@ -214,6 +216,27 @@ export default {
                     status: "request_failed",
                     message:
                       "Request could not be completed. Query review_status with the same request_id before any further action.",
+                  }),
+                };
+              }
+            },
+          );
+          server.registerTool(
+            "review_many",
+            { description: REVIEW_MANY_GUIDANCE, inputSchema: ReviewManySchema },
+            async (input, extra) => {
+              try {
+                return toolResult(await handleReviewMany(input, principal, env, {
+                  signal: extra.mcpReq.signal,
+                }));
+              } catch (error) {
+                return {
+                  isError: true,
+                  ...toolResult({
+                    status: error instanceof ProviderKeyUnavailable
+                      ? "provider_key_unavailable"
+                      : "request_failed",
+                    message: "Check review_status for every original request ID before any further paid invocation.",
                   }),
                 };
               }
