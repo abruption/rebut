@@ -178,7 +178,7 @@ describe("portable Codex setup", () => {
           args: [options.entrypoint, "mcp", "--client", "codex"],
           startup_timeout_sec: 60,
           tool_timeout_sec: 1860,
-          enabled_tools: ["review", "review_status", "review_pair"],
+          enabled_tools: ["review", "review_status", "review_pair", "review_many"],
         },
       },
     });
@@ -200,7 +200,7 @@ describe("portable Codex setup", () => {
       args: [options.entrypoint, "mcp", "--client", "codex"],
       startup_timeout_sec: 60,
       tool_timeout_sec: 1860,
-      enabled_tools: ["review", "review_status", "review_pair"],
+      enabled_tools: ["review", "review_status", "review_pair", "review_many"],
       env_vars: ["REBUT_TOKEN"],
     });
     for (const secret of [
@@ -328,6 +328,7 @@ describe("portable Codex setup", () => {
       if (legacy) {
         const document = parse(await readFile(configPath, "utf8")) as any;
         document.mcp_servers.rebut.args = [options.entrypoint, "mcp"];
+        document.mcp_servers.rebut.enabled_tools = ["review", "review_status", "review_pair"];
         await writeFile(configPath, stringify(document));
       }
       const openai = {
@@ -349,6 +350,7 @@ describe("portable Codex setup", () => {
     ["env_vars", ["REBUT_TOKEN"]],
     ["env_vars", ["REBUT_ANTHROPIC_API_KEY", "CUSTOM_VAR"]],
     ["command", "/different/node"],
+    ["enabled_tools", ["review", "review_status"]],
     ["env", { CUSTOM_VAR: "synthetic" }],
   ])("refuses removal when a registration changes %s", async (field, value) => {
     const { options, configPath } = await fixture();

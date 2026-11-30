@@ -174,6 +174,20 @@ try {
           };
         },
       );
+    fixture.registerTool(
+      "review_many",
+      {
+        inputSchema: fromJsonSchema({
+          type: "object",
+          properties: { first: { type: "object" }, others: { type: "array" } },
+          required: ["first", "others"],
+        }),
+      },
+      async (args) => {
+        calls.push({ name: "review_many", args });
+        return { content: [{ type: "text", text: "synthetic group status" }] };
+      },
+    );
     return fixture;
   });
   const shippedProfiles = JSON.parse(
@@ -249,6 +263,7 @@ try {
   const tools = await bounded(client.listTools(), "MCP tools/list");
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
     "review",
+    "review_many",
     "review_pair",
     "review_status",
   ]);
@@ -271,8 +286,15 @@ try {
     request_id: requestId,
     status: "completed",
   });
+  const group = { first: { request_id: "group-1" }, others: [{ request_id: "group-2" }] };
+  const groupResult = await bounded(
+    client.callTool({ name: "review_many", arguments: group }),
+    "MCP review_many forwarding",
+  );
+  assert.equal(groupResult.content[0]?.text, "synthetic group status");
   assert.deepEqual(calls, [
     { name: "review_status", args: { request_id: requestId } },
+    { name: "review_many", args: group },
   ]);
   assert(authenticatedRequests > 0);
   const closed = new Promise((resolve) => {
@@ -338,7 +360,7 @@ try {
   await bounded(client.connect(transport), "Local MCP initialize");
   assert.deepEqual(
     (await client.listTools()).tools.map((t) => t.name),
-    ["review", "review_status", "review_pair"],
+    ["review", "review_status", "review_pair", "review_many"],
   );
   const bundle = {
     schema_version: 1,
@@ -563,6 +585,7 @@ try {
       "review",
       "review_status",
       "review_pair",
+      "review_many",
     ]);
     assert.deepEqual(JSON.parse(await readFile(doctorHandshake, "utf8")), {
       name: "rebut-local-doctor",

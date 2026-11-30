@@ -26,9 +26,8 @@ async function migrateLedgerAndProfiles(db: D1Database) {
     await db.prepare(statement).run();
 }
 
-beforeAll(async () => {
-  mf = new Miniflare(
-    convertV4MiniflareOptions({
+function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
+  return convertV4MiniflareOptions({
       workers: [
         {
           name: "rebut",
@@ -37,7 +36,7 @@ beforeAll(async () => {
           compatibilityFlags: ["nodejs_compat"],
           d1Databases: ["DB"],
           bindings: {
-            REBUT_CONFIG: JSON.stringify(cfg),
+            REBUT_CONFIG: JSON.stringify({ ...cfg, limits: { ...cfg.limits, maxConcurrent } }),
             AUTH_TOKENS: JSON.stringify({
               test: createHash("sha256").update(token).digest("hex"),
               other: createHash("sha256").update(otherToken).digest("hex"),
@@ -152,8 +151,11 @@ beforeAll(async () => {
           },
         },
       ],
-    }),
-  );
+    });
+}
+
+beforeAll(async () => {
+  mf = new Miniflare(workerOptions());
   const db = await mf.getD1Database("DB");
   await migrateLedgerAndProfiles(db);
 }, 20000);
@@ -175,8 +177,9 @@ async function rpc(
   method: string,
   params?: unknown,
   authenticated: boolean | string = true,
+  worker = mf,
 ) {
-  return mf.dispatchFetch("http://127.0.0.1/mcp", {
+  return worker.dispatchFetch("http://127.0.0.1/mcp", {
     method: "POST",
     headers: {
       Host: "127.0.0.1",
@@ -281,6 +284,7 @@ it("lists real MCP tools and runs synthetic review exactly once", async () => {
   const body = (await decode(listed)) as any;
   expect(body.result.tools.map((t: any) => t.name)).toEqual([
     "review",
+    "review_many",
     "review_status",
     "review_pending",
   ]);
@@ -1185,3 +1189,57 @@ it("keeps legacy profile reads available and allows a capable client to repair a
   expect((await repaired.json() as any).record).toEqual({ id, revision: 5, enabled: true, profile: valid });
   expect((await profileHttp(path, "DELETE", { expected_revision: 5 }, adminToken, true)).status).toBe(200);
 });
+
+it("calls a three-provider group once via Worker MCP and returns metadata on a racing replay", async () => {
+  const isolated = new Miniflare(workerOptions(3));
+  try {
+    const db = await isolated.getD1Database("DB");
+    await migrateLedgerAndProfiles(db);
+    await db.prepare("INSERT INTO review_profiles VALUES (?, ?, ?, ?)")
+      .bind("group-neon", 1, JSON.stringify({
+        provider: "gemini", model: "gemini-4-neon", reasoning: "low",
+        maxOutputTokens: 1024, inputMicrousdPerMillion: 3_000_000,
+        outputMicrousdPerMillion: 15_000_000, priceVersion: "fixture",
+      }), "2026-11-30").run();
+    const first = {
+      schema_version: 2 as const, provider: "openai" as const,
+      request_id: "worker-group-a", profile: "astra-medium",
+      task_kind: "code" as const, requirements: "Synthetic group review", diff: "",
+      files: [{ path: "fixture.ts", start_line: 1, content: "export const value = 1;" }],
+      input_sha256: "",
+    };
+    first.input_sha256 = await inputHash(first);
+    const others = [
+      { request_id: "worker-group-b", provider: "anthropic", profile: "claude-medium" },
+      { request_id: "worker-group-c", provider: "gemini", profile: "group-neon" },
+    ];
+    const tool = async (name: string, args: object, auth = token) => {
+      const response = await rpc("tools/call", { name, arguments: args }, auth, isolated);
+      const envelope = await decode(response);
+      return JSON.parse(envelope.result.content[0].text);
+    };
+    const before = [calls, anthropicCalls, geminiCalls];
+    const groups = await Promise.all([
+      tool("review_many", { first, others }),
+      tool("review_many", { first, others }),
+    ]);
+    const completed = groups.find((result) => result.status === "completed");
+    expect(completed?.reviews.map(({ provider, has_review }: any) => [provider, has_review]))
+      .toEqual([["openai", true], ["anthropic", true], ["gemini", true]]);
+    expect(groups.filter((result) => result.status === "completed")).toHaveLength(1);
+    expect([calls, anthropicCalls, geminiCalls]).toEqual(before.map((count) => count + 1));
+    for (const id of [first.request_id, ...others.map(({ request_id }) => request_id)]) {
+      expect(await tool("review_status", { request_id: id })).toMatchObject({ status: "completed" });
+      expect(await tool("review_status", { request_id: id }, otherToken)).toEqual({ status: "not_found" });
+    }
+    expect(await tool("review_many", { first, others })).toMatchObject({
+      status: "completed_without_review",
+    });
+    expect(await tool("review_many", { first, others: [others[1], others[0]] })).toEqual({
+      status: "conflict",
+    });
+    expect([calls, anthropicCalls, geminiCalls]).toEqual(before.map((count) => count + 1));
+  } finally {
+    await isolated.dispose();
+  }
+}, 20000);

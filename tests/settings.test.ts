@@ -18,6 +18,10 @@ import {
 } from "node:fs/promises";
 import {
   readSettings,
+  readReviewPreset,
+  writeReviewPreset,
+  listReviewPresets,
+  removeReviewPreset,
   SettingsSchema,
   writeSettings,
 } from "../src/client/settings.js";
@@ -212,5 +216,40 @@ it.skipIf(process.platform === "win32")(
     );
     await expect(readSettings()).rejects.toThrow("SETTINGS_UNSAFE");
     expect(replaced).toBe(true);
+  },
+);
+
+
+it.skipIf(process.platform === "win32")(
+  "stores distinct review combinations independently and permits removal of malformed data",
+  async () => {
+    const { directory } = await fixture();
+    const pair = { name: "pair", profiles: ["astra-medium", "claude-medium"] };
+    const trio = { name: "trio", profiles: [...pair.profiles, "gemini-neon"] };
+    await Promise.all([writeReviewPreset(pair), writeReviewPreset(trio)]);
+    expect(await listReviewPresets()).toEqual([pair, trio]);
+    await writeFile(join(directory, "review-presets", "pair.json"), "{malformed");
+    await expect(readReviewPreset("pair")).rejects.toThrow('Review preset "pair" is invalid.');
+    expect(await readReviewPreset("trio")).toEqual(trio);
+    await expect(listReviewPresets()).rejects.toThrow('Review preset "pair" is invalid.');
+    expect(await removeReviewPreset("pair")).toBe(true);
+    expect(await listReviewPresets()).toEqual([trio]);
+  },
+);
+
+
+it.skipIf(process.platform === "win32")(
+  "omits a preset removed while listing instead of treating it as unsafe",
+  async () => {
+    const { directory } = await fixture();
+    await writeReviewPreset({ name: "pair", profiles: ["astra-medium", "claude-medium"] });
+    const preset = join(directory, "review-presets", "pair.json");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let calls = 0;
+    vi.mocked(lstat).mockImplementation(async (...args: Parameters<typeof lstat>) => {
+      if (args[0] === preset && ++calls === 2) await unlink(preset);
+      return actual.lstat(...args);
+    });
+    expect(await listReviewPresets()).toEqual([]);
   },
 );

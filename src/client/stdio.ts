@@ -41,7 +41,7 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
   try {
     const { tools } = await remote.listTools();
     for (const tool of tools) {
-      if (tool.name !== "review" && tool.name !== "review_status") continue;
+      if (!["review", "review_status", "review_many"].includes(tool.name)) continue;
       server.registerTool(
         tool.name,
         {
@@ -64,8 +64,10 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
           icons: tool.icons,
           _meta: tool._meta,
         },
-        async (args) => {
+        async (args, extra) => {
           try {
+            // Only the single-review path depends on the shared preference.
+            // As with review_pair, groups select every reviewer explicitly.
             if (tool.name === "review" && options.reviewUnavailable)
               return {
                 isError: true,
@@ -76,11 +78,19 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
                   },
                 ],
               };
-            return await remote.callTool({ name: tool.name, arguments: args });
+            return await remote.callTool(
+              { name: tool.name, arguments: args },
+              tool.name === "review_many" ? { signal: extra.mcpReq.signal } : undefined,
+            );
           } catch {
             return {
               isError: true,
-              content: [{ type: "text", text: REMOTE_FAILURE_MESSAGE }],
+              content: [{
+                type: "text",
+                text: tool.name === "review_many"
+                  ? "Remote review group failed. Query review_status for every original request ID before any further paid invocation."
+                  : REMOTE_FAILURE_MESSAGE,
+              }],
             };
           }
         },

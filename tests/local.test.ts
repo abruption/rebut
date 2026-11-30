@@ -27,6 +27,7 @@ import {
   readSettings,
 } from "../src/client/settings.js";
 import { inputHash } from "../src/contracts.js";
+import { Ledger } from "../src/ledger.js";
 import { loadToken } from "../src/client/secrets.js";
 import * as reviewModule from "../src/review.js";
 import { profileCommand } from "../src/client/profiles.js";
@@ -376,6 +377,7 @@ it("serves genuine local MCP tools and metadata without a provider key", async (
         "review",
         "review_status",
         "review_pair",
+        "review_many",
       ]);
       const status = await client.callTool({
         name: "review_status",
@@ -1191,3 +1193,99 @@ it.each([
     }
   }),
 );
+
+it("dispatches a fully reserved group in parallel and retains the uncertain member", async () =>
+  fixture(async (directory) => {
+    const configured = { ...settings(), localLimits: { ...DEFAULT_LOCAL_LIMITS, maxConcurrent: 3 } };
+    const success = successfulFetch();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      await gate;
+      if (new Headers(init?.headers).get("x-api-key"))
+        return new Response("synthetic malformed provider response");
+      return success(url, init);
+    });
+    const loadApiKey = vi.fn(async () => key);
+    const runtime = await openLocalRuntime(configured, { directory, fetcher, loadApiKey });
+    const first = { ...await input("parallel-a"), schema_version: 2 as const, provider: "openai" as const };
+    first.input_sha256 = await inputHash(first);
+    const others = [
+      { request_id: "parallel-b", provider: "openai", profile: "second-luna" },
+      { request_id: "parallel-c", provider: "anthropic", profile: "claude-medium" },
+    ];
+    const missing = (id: string) => expect(runtime.status(id)).resolves.toEqual({ status: "not_found" });
+    try {
+      const luna = await runtime.profiles.resolve("luna-test");
+      await runtime.profiles.set("second-luna", luna!.profile, 0);
+      expect(await runtime.reviewMany({ first, others: [others[0], { ...others[1], provider: "openai" }] }))
+        .toMatchObject({ status: "provider_mismatch", request_id: "parallel-c" });
+      expect(await runtime.reviewMany({ first, others: [others[0], { ...others[1], request_id: "parallel-b" }] }))
+        .toEqual({ status: "invalid_review_group" });
+      expect(await runtime.reviewMany({ first: { ...first, requirements: "tampered" }, others }))
+        .toEqual({ status: "input_hash_mismatch" });
+      expect(loadApiKey).not.toHaveBeenCalled();
+      await missing(first.request_id);
+      loadApiKey.mockRejectedValueOnce(Error("unauthorized"));
+      await expect(runtime.reviewMany({ first, others })).rejects.toThrow("PROVIDER_KEY_UNAVAILABLE");
+      await missing(first.request_id);
+      expect(fetcher).not.toHaveBeenCalled();
+
+      const work = runtime.reviewMany({ first, others });
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3), { interval: 5, timeout: 2000 });
+      for (const id of ["parallel-a", "parallel-b", "parallel-c"])
+        expect(await runtime.status(id)).toMatchObject({ status: "reserved" });
+      release();
+      expect(await work).toMatchObject({
+        status: "partial",
+        reviews: [
+          { request_id: "parallel-a", has_review: true },
+          { request_id: "parallel-b", has_review: true },
+          { request_id: "parallel-c", has_review: false, result: { status: "unknown" } },
+        ],
+      });
+      expect(await runtime.status("parallel-c")).toMatchObject({ status: "unknown" });
+      expect(await runtime.budget()).toMatchObject({ unresolved_slots: 1 });
+      loadApiKey.mockRejectedValue(Error("no key during replay"));
+      expect(await runtime.reviewMany({ first, others })).toMatchObject({ status: "incomplete" });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      release();
+      await runtime.close();
+    }
+  }));
+
+it("returns each provider result even when one ledger update fails", async () =>
+  fixture(async (directory) => {
+    const configured = { ...settings(), localLimits: { ...DEFAULT_LOCAL_LIMITS, maxConcurrent: 2 } };
+    const runtime = await openLocalRuntime(configured, {
+      directory, fetcher: successfulFetch(), loadApiKey: async () => key,
+    });
+    const finish = Ledger.prototype.finish;
+    vi.spyOn(Ledger.prototype, "finish").mockImplementation(async function (
+      this: Ledger, ...args: Parameters<typeof finish>
+    ) {
+      if (args[1] === "finalize-b") throw Error("synthetic interrupted write");
+      return finish.apply(this, args);
+    });
+    try {
+      const luna = await runtime.profiles.resolve("luna-test");
+      await runtime.profiles.set("second-luna", luna!.profile, 0);
+      const first = { ...await input("finalize-a"), schema_version: 2 as const, provider: "openai" as const };
+      first.input_sha256 = await inputHash(first);
+      expect(await runtime.reviewMany({
+        first, others: [{ provider: "openai", request_id: "finalize-b", profile: "second-luna" }],
+      })).toMatchObject({
+        status: "completed",
+        ledger_unconfirmed: ["finalize-b"],
+        reviews: [
+          { request_id: "finalize-a", has_review: true },
+          { request_id: "finalize-b", has_review: true, result: { ledger_status: "unconfirmed" } },
+        ],
+      });
+      expect(await runtime.status("finalize-a")).toMatchObject({ status: "completed" });
+      expect(await runtime.status("finalize-b")).toMatchObject({ status: "reserved" });
+    } finally {
+      await runtime.close();
+    }
+  }));

@@ -147,6 +147,21 @@ rebut status review-001
 
 本地使用不同供应商时，Rebut 进程必须能访问两把密钥。通过环境变量注册宿主时，默认只转发首选供应商的变量。
 
+### 保存并并行运行审查组合
+
+用 `review_many` 将同一份材料发送给两个或三个配置。先用 `rebut preset set` 把组合保存在当前设备上，再用 `collect --preset` 明确选择组合。请把示例中的 `gemini-neon` 换成已启用的 Gemini 配置 ID。使用 `rebut preset list` 查看组合，使用 `rebut preset remove NAME` 删除组合。
+
+```sh
+rebut profile list
+rebut preset set cross-check astra-medium claude-medium gemini-neon
+rebut collect --preset cross-check --root . --request-id review-003 \
+  --requirements 'Preserve the current ordering' -- src/example.ts
+```
+
+将收集到的 JSON 原样传给 `review_many`。此示例的请求 ID 是 `review-003`、`review-003.2` 和 `review-003.3`。每次 API 调用都可能收费，请在用户确认所选配置后再运行。后端会为整组预留并发名额和预估费用，然后启动各项审查。如果连接中断或结果列出了 `ledger_unconfirmed`，请在同一个后端用 `review_status` 查询受影响的请求 ID。
+
+在本地运行三个审查时，请执行 `rebut set max-concurrent 3` 并重启 MCP 客户端。Worker 模式需要支持 `review_many` 的 Worker，且并发名额充足。后端需要所有所选服务商的 API 密钥。如果 Codex 配置中有 `enabled_tools` 列表，请将 `review_many` 加入列表后重启 Codex。保存组合需要当前环境允许写入 Rebut 配置。
+
 ## 可选 Worker 部署
 
 需要跨设备共享预算和请求账本时使用。部署需要源码、自己的 Cloudflare 账户和 D1。

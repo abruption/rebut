@@ -17,6 +17,7 @@ import {
   validateEndpoint,
 } from "../src/client/connection.js";
 import { serveStdio } from "../src/client/stdio.js";
+import { ReviewManySchema } from "../src/review-many.js";
 import {
   inputHash,
   MAX_INPUT_BYTES,
@@ -68,6 +69,7 @@ const options = {
 function fixture(
   delayMs = 0,
   review?: (input: ReviewInput) => Promise<typeof result>,
+  supportsMany = false,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const requests: Array<{ headers: Headers }> = [];
@@ -93,6 +95,12 @@ function fixture(
           return result;
         },
       );
+    }
+    if (supportsMany) {
+      server.registerTool("review_many", { inputSchema: ReviewManySchema }, async (args) => {
+        calls.push({ name: "review_many", args });
+        return result;
+      });
     }
     return server;
   });
@@ -470,6 +478,35 @@ describe("npm stdio bridge", () => {
       });
     } finally {
       bothEntered();
+      await client.close();
+      await running;
+    }
+  });
+  it("forwards one explicit group even when the shared review preference is unavailable", async () => {
+    const fixtureServer = fixture(0, undefined, true);
+    const [local, serverSide] = InMemoryTransport.createLinkedPair();
+    stdio.transport = serverSide;
+    const ready = new Promise<void>((resolve) => {
+      stdio.ready = resolve;
+    });
+    const running = serveStdio({ ...options, reviewUnavailable: true });
+    await ready;
+    const client = new Client({ name: "synthetic-group-host", version: "1" });
+    await client.connect(local);
+    try {
+      const first: ReviewInput = {
+        schema_version: 2, provider: "openai", request_id: "group-a",
+        profile: "luna-test", task_kind: "code", requirements: "Preserve value",
+        files: [{ path: "sample.ts", start_line: 1, content: "return 1;" }],
+        diff: "", input_sha256: "",
+      };
+      first.input_sha256 = await inputHash(first);
+      const args = {
+        first, others: [{ request_id: "group-b", profile: "claude-medium", provider: "anthropic" }],
+      };
+      expect(await client.callTool({ name: "review_many", arguments: args })).toEqual(result);
+      expect(fixtureServer.calls).toEqual([{ name: "review_many", args }]);
+    } finally {
       await client.close();
       await running;
     }
