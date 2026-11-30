@@ -18,6 +18,13 @@ const profile: Profile = {
   outputMicrousdPerMillion: 15_000_000,
   priceVersion: "test-rates",
 };
+const carbonProfile: Profile = {
+  ...profile,
+  model: "gemini-4-carbon",
+  reasoning: "medium",
+  inputMicrousdPerMillion: 4_000_000,
+  outputMicrousdPerMillion: 20_000_000,
+};
 const key = "synthetic-gemini-api-key-for-tests-000";
 const input: ReviewInput = {
   schema_version: 2,
@@ -58,9 +65,9 @@ const usageMetadata = {
   thoughtsTokenCount: 20,
   totalTokenCount: 400,
 };
-function googleResponse(output: unknown = review) {
+function googleResponse(output: unknown = review, model = profile.model) {
   return {
-    modelVersion: "gemini-4-neon",
+    modelVersion: model,
     responseId: "fixture-gemini",
     usageMetadata,
     candidates: [
@@ -86,11 +93,41 @@ const mock = (payload: unknown, status = 200) =>
     .fn<typeof fetch>()
     .mockImplementation(async () => Response.json(payload, { status }));
 
-it.each([false, true])(
-  "validates provider wire, review format and citations (v2=%s)",
-  async (extended) => {
+it.each([
+  {
+    id: "gemini-neon",
+    selectedProfile: profile,
+    extended: false,
+    level: "LOW",
+    cost: 2400,
+  },
+  {
+    id: "gemini-neon",
+    selectedProfile: profile,
+    extended: true,
+    level: "LOW",
+    cost: 2400,
+  },
+  {
+    id: "gemini-carbon",
+    selectedProfile: carbonProfile,
+    extended: false,
+    level: "MEDIUM",
+    cost: 3200,
+  },
+  {
+    id: "gemini-carbon",
+    selectedProfile: carbonProfile,
+    extended: true,
+    level: "MEDIUM",
+    cost: 3200,
+  },
+])(
+  "validates provider wire, review format and citations ($id, v2=$extended)",
+  async ({ id, selectedProfile, extended, level, cost }) => {
     const selected: ReviewInput = {
       ...input,
+      profile: id,
       ...(extended
         ? { result_format: { version: 2, criterion_ids: ["AC-1"] } }
         : {}),
@@ -106,25 +143,25 @@ it.each([false, true])(
           ],
         }
       : review;
-    const fetcher = mock(googleResponse(output));
-    const result = await runReview(selected, profile, key, fetcher);
+    const fetcher = mock(googleResponse(output, selectedProfile.model));
+    const result = await runReview(selected, selectedProfile, key, fetcher);
     expect(result).toMatchObject({
       status: "completed",
       requested_provider: "gemini",
-      actual_model: profile.model,
+      actual_model: selectedProfile.model,
       usage: {
         input_tokens: 300,
         output_tokens: 100,
         cached_tokens: 50,
         reasoning_tokens: 20,
       },
-      estimated_cost_microusd: 2400,
+      estimated_cost_microusd: cost,
       review: output,
     });
     const [url, init] = fetcher.mock.calls[0]!;
     const headers = new Headers(init?.headers);
     expect(url).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent",
+      `https://generativelanguage.googleapis.com/v1beta/models/${selectedProfile.model}:generateContent`,
     );
     expect(headers.get("x-goog-api-key")).toBe(key);
     expect(headers.get("authorization")).toBeNull();
@@ -132,7 +169,7 @@ it.each([false, true])(
     const body = JSON.parse(String(init?.body));
     expect(body.generationConfig).toMatchObject({
       maxOutputTokens: 1024,
-      thinkingConfig: { thinkingLevel: "LOW" },
+      thinkingConfig: { thinkingLevel: level },
       responseMimeType: "application/json",
       responseJsonSchema: { type: "object", additionalProperties: false },
     });
@@ -154,8 +191,9 @@ it.each([false, true])(
 
 it("requires supported Gemini profiles with conservative standard rate floors", () => {
   expect(ProfileSchema.safeParse(profile).success).toBe(true);
+  expect(ProfileSchema.safeParse(carbonProfile).success).toBe(true);
   for (const value of [
-    { model: "gemini-4-carbon" },
+    { model: "unrecognized-gemini-model" },
     { model: "gemini-4-neon/alternate" },
     { reasoning: "max" },
     { reasoning: undefined },
@@ -166,6 +204,19 @@ it("requires supported Gemini profiles with conservative standard rate floors", 
     expect(ProfileSchema.safeParse({ ...profile, ...value }).success).toBe(
       false,
     );
+  expect(ProfileSchema.safeParse({
+    ...carbonProfile,
+    inputMicrousdPerMillion: 3_999_999,
+  }).success).toBe(false);
+  expect(ProfileSchema.safeParse({
+    ...carbonProfile,
+    outputMicrousdPerMillion: 19_999_999,
+  }).success).toBe(false);
+  const carbonInput = { ...input, profile: "gemini-carbon" };
+  const carbonBody = JSON.stringify(buildReviewBody(carbonInput, carbonProfile));
+  expect(estimateReservation(carbonInput, carbonProfile, carbonBody)).toBe(
+    (Buffer.byteLength(carbonBody) + 4096) * 4 + 1024 * 20,
+  );
   expect(() =>
     buildReviewBody({ ...input, provider: "anthropic" }, profile),
   ).toThrow("PROVIDER_MISMATCH");

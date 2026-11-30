@@ -81,6 +81,18 @@ rebut profile set gemini-neon --provider gemini --model gemini-4-neon --reasonin
 
 Gemini のプロファイルを選択する前に Worker とクライアントを更新してください。旧版のリモートクライアントには従来の OpenAI と Anthropic のプロファイルが表示されます。現在のモデルや料金の条件を満たさない Gemini プロファイルは新版の一覧に無効と表示されます。現在のリビジョンを指定して更新または削除できます。Worker またはローカル CLI を旧版に戻す前に、新版の CLI で Gemini プロファイルを無効にし、保存された Gemini の選択を切り替えてください。シードやユーザー設定に残った Gemini の項目も整理してください。
 
+### Gemini 4 Carbon
+
+Gemini 4 Carbon に対応する CLI とバックエンドを使ってください。Worker モードでは Worker も更新してください。Carbon には有料プランを利用できる Google プロジェクトが必要です。
+
+Rebut は、2026 年 12 月 1 日から適用される [Google の Standard 料金](https://aistudio.google.com/docs/models/gemini-4-carbon#pricing)を予約単価の下限に使います。100 万トークンあたり入力 $4、出力 $20 です。 思考トークンも出力料金と出力上限に含まれます。Rebut の Gemini プロファイルで設定できる最大出力は 16,384 トークンです。
+
+```sh
+rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reasoning medium --max-output-tokens 1024 --input-usd-per-million 4 --output-usd-per-million 20 --price-version google-standard-2026-12-01
+```
+
+今回のレビューで Carbon を使うには `rebut collect --profile gemini-carbon`、既定のレビュープロファイルにするには `rebut set profile gemini-carbon` を使います。
+
 ## 予算
 
 | 項目                 | 既定  | ローカルコマンド                     |
