@@ -52,7 +52,8 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
               .digest("hex"),
           },
           outboundService: async (req) => {
-            if (req.url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent") {
+            const geminiCarbonStream = req.url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
+            if (geminiCarbonStream || req.url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent") {
               geminiCalls++;
               expect(req.headers.get("x-goog-api-key")).toBe("fake-gemini");
               expect(req.headers.get("authorization")).toBeNull();
@@ -72,8 +73,8 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
               }
               const candidatesTokenCount =
                 material.requirements === "Synthetic Gemini overage" ? 4000 : 20;
-              return Response.json({
-                modelVersion: "gemini-4-neon",
+              const response = {
+                modelVersion: geminiCarbonStream ? "gemini-4-carbon" : "gemini-4-neon",
                 usageMetadata: {
                   promptTokenCount: 100, candidatesTokenCount, thoughtsTokenCount: 10,
                   totalTokenCount: 110 + candidatesTokenCount,
@@ -85,7 +86,21 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
                     findings: [], additional_evidence: [],
                   }) }] },
                 }],
-              });
+              };
+              if (!geminiCarbonStream) return Response.json(response);
+              const first = {
+                modelVersion: response.modelVersion,
+                candidates: [{ content: response.candidates[0]!.content }],
+              };
+              const terminal = {
+                modelVersion: response.modelVersion,
+                usageMetadata: response.usageMetadata,
+                candidates: [{ finishReason: "STOP" }],
+              };
+              return new Response(
+                `data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(terminal)}\n\n`,
+                { headers: { "content-type": "text/event-stream" } },
+              );
             }
             if (req.url === "https://api.anthropic.com/v1/messages") {
               anthropicCalls++;
@@ -1206,10 +1221,10 @@ it.each([false, true])("calls a three-provider group once and preserves its outc
     const db = await isolated.getD1Database("DB");
     await migrateLedgerAndProfiles(db);
     await db.prepare("INSERT INTO review_profiles VALUES (?, ?, ?, ?)")
-      .bind("group-neon", 1, JSON.stringify({
-        provider: "gemini", model: "gemini-4-neon", reasoning: "low",
-        maxOutputTokens: 1024, inputMicrousdPerMillion: 3_000_000,
-        outputMicrousdPerMillion: 15_000_000, priceVersion: "fixture",
+      .bind("group-carbon", 1, JSON.stringify({
+        provider: "gemini", model: "gemini-4-carbon", reasoning: "medium",
+        maxOutputTokens: 1024, inputMicrousdPerMillion: 4_000_000,
+        outputMicrousdPerMillion: 20_000_000, priceVersion: "fixture",
       }), "2026-11-30").run();
     const first = {
       schema_version: 2 as const, provider: "openai" as const,
@@ -1223,7 +1238,7 @@ it.each([false, true])("calls a three-provider group once and preserves its outc
     first.input_sha256 = await inputHash(first);
     const others = [
       { request_id: "worker-group-b", provider: "anthropic", profile: "claude-medium" },
-      { request_id: "worker-group-c", provider: "gemini", profile: "group-neon" },
+      { request_id: "worker-group-c", provider: "gemini", profile: "group-carbon" },
     ];
     const tool = async (name: string, args: object, auth = token) => {
       const response = await rpc("tools/call", { name, arguments: args }, auth, isolated);
@@ -1249,6 +1264,7 @@ it.each([false, true])("calls a three-provider group once and preserves its outc
           upstream_status: 524,
           unknown_reason: "provider_http_error",
           provider_diagnostics: {
+            transport: "stream_generate_content",
             response: {
               http_status: 524, server_family: "cloudflare", content_type: "html",
               cf_ray_present: true,
@@ -1266,9 +1282,10 @@ it.each([false, true])("calls a three-provider group once and preserves its outc
         expect(status.status).toBe("completed");
         if (id === others[1]!.request_id) {
           expect(status.provider_diagnostics).toMatchObject({
-            transport: "generate_content",
+            transport: "stream_generate_content",
             phase: "processing_response",
             first_body_elapsed_ms: expect.any(Number),
+            first_event_elapsed_ms: expect.any(Number),
           });
           expect(status.provider_diagnostics).toEqual(completed.reviews[2].result.provider_diagnostics);
         } else {

@@ -24,6 +24,8 @@
 
 Gemini のレビュー結果と `review_status` には `provider_diagnostics` が含まれる場合があります。ヘッダー受信、空でない本文データの初回受信、終了までの経過時間をミリ秒で示します。各値は観測できた場合に表示します。`response` には HTTP ステータス、サーバーとメディア型の分類、Cloudflare Ray ヘッダーの有無が含まれます。分類は応答経路を調べる手がかりです。最初の本文データはエラーページの一部である場合があります。
 
+Gemini 4 Carbon は Google のストリーミング API を使用します。`first_event_elapsed_ms` は、最初の Gemini イベントを受信するまでの時間です。ストリームが終了し、使用量とレビュー結果を検証できた時点で完了となります。
+
 SIGINT/SIGTERM は unknown 記録と終了を試みます。SIGKILL・クラッシュ・切断は reserved を残す場合があります。自動再実行はありません。
 
 ### Gemini Developer API

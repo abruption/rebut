@@ -26,6 +26,8 @@
 
 Gemini 리뷰 결과와 `review_status`에는 `provider_diagnostics`가 나타날 수 있습니다. 헤더 수신, 비어 있지 않은 첫 본문 데이터, 종료까지의 경과 시간을 밀리초로 표시하며, 각 값은 관측한 경우에만 나타납니다. `response`에는 HTTP 상태, 서버·콘텐츠 유형 분류, Cloudflare Ray 헤더의 존재 여부가 있습니다. 이 분류는 응답 경로를 파악하는 단서입니다. 첫 본문 데이터는 오류 페이지에서 올 수도 있습니다.
 
+Gemini 4 Carbon은 Google의 스트리밍 API를 사용합니다. 첫 Gemini 이벤트를 받은 시점은 `first_event_elapsed_ms`에 표시됩니다. 스트림이 끝나고 사용량과 리뷰 결과가 검증되면 완료로 처리합니다.
+
 SIGINT/SIGTERM은 진행 중 요청을 unknown으로 기록하고 닫으려 시도합니다. SIGKILL·크래시·연결 단절은 reserved를 남길 수 있습니다. 어떤 경우에도 자동 재실행하지 않습니다.
 
 ### Gemini Developer API
