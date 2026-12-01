@@ -22,6 +22,8 @@
 
 New unknown records may include `unknown_reason`, `provider_elapsed_ms`, provider IDs, and `upstream_status`. Bodies and exception strings are not retained. An HTTP error can precede a body-read timeout, so interpret fields together. Elapsed time is not proof of completed execution/billing, and missing historical fields are not reconstructed.
 
+Gemini review outcomes and `review_status` can include `provider_diagnostics`. Header, first nonempty body, and end timings are elapsed milliseconds, and each milestone appears when observed. `response` contains the HTTP status, server and media type categories, and whether a Cloudflare Ray header was present. Treat those categories as hints about the response path. The first body bytes may come from an error page.
+
 SIGINT/SIGTERM attempt to record unknown and close. SIGKILL, crashes, and network loss can leave reserved rows. No path automatically replays the call.
 
 ### Gemini Developer API

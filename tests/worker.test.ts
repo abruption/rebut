@@ -60,6 +60,16 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
                 contents: Array<{ parts: Array<{ text: string }> }>;
               };
               const material = JSON.parse(body.contents[0]!.parts[0]!.text);
+              if (material.requirements === "Synthetic Gemini group HTTP 524") {
+                return new Response("<html>private provider error fixture</html>", {
+                  status: 524,
+                  headers: {
+                    server: "cloudflare",
+                    "content-type": "text/html",
+                    "cf-ray": "private-ray-fixture",
+                  },
+                });
+              }
               const candidatesTokenCount =
                 material.requirements === "Synthetic Gemini overage" ? 4000 : 20;
               return Response.json({
@@ -1190,7 +1200,7 @@ it("keeps legacy profile reads available and allows a capable client to repair a
   expect((await profileHttp(path, "DELETE", { expected_revision: 5 }, adminToken, true)).status).toBe(200);
 });
 
-it("calls a three-provider group once via Worker MCP and returns metadata on a racing replay", async () => {
+it.each([false, true])("calls a three-provider group once and preserves its outcomes (Gemini 524: %s)", async (geminiTimeout) => {
   const isolated = new Miniflare(workerOptions(3));
   try {
     const db = await isolated.getD1Database("DB");
@@ -1204,7 +1214,9 @@ it("calls a three-provider group once via Worker MCP and returns metadata on a r
     const first = {
       schema_version: 2 as const, provider: "openai" as const,
       request_id: "worker-group-a", profile: "astra-medium",
-      task_kind: "code" as const, requirements: "Synthetic group review", diff: "",
+      task_kind: "code" as const,
+      requirements: geminiTimeout ? "Synthetic Gemini group HTTP 524" : "Synthetic group review",
+      diff: "",
       files: [{ path: "fixture.ts", start_line: 1, content: "export const value = 1;" }],
       input_sha256: "",
     };
@@ -1223,17 +1235,50 @@ it("calls a three-provider group once via Worker MCP and returns metadata on a r
       tool("review_many", { first, others }),
       tool("review_many", { first, others }),
     ]);
-    const completed = groups.find((result) => result.status === "completed");
+    const liveStatus = geminiTimeout ? "partial" : "completed";
+    const completed = groups.find((result) => result.status === liveStatus);
     expect(completed?.reviews.map(({ provider, has_review }: any) => [provider, has_review]))
-      .toEqual([["openai", true], ["anthropic", true], ["gemini", true]]);
-    expect(groups.filter((result) => result.status === "completed")).toHaveLength(1);
+      .toEqual([["openai", true], ["anthropic", true], ["gemini", !geminiTimeout]]);
+    expect(groups.filter((result) => result.status === liveStatus)).toHaveLength(1);
     expect([calls, anthropicCalls, geminiCalls]).toEqual(before.map((count) => count + 1));
     for (const id of [first.request_id, ...others.map(({ request_id }) => request_id)]) {
-      expect(await tool("review_status", { request_id: id })).toMatchObject({ status: "completed" });
+      const status = await tool("review_status", { request_id: id });
+      if (geminiTimeout && id === others[1]!.request_id) {
+        expect(status).toMatchObject({
+          status: "unknown",
+          upstream_status: 524,
+          unknown_reason: "provider_http_error",
+          provider_diagnostics: {
+            response: {
+              http_status: 524, server_family: "cloudflare", content_type: "html",
+              cf_ray_present: true,
+            },
+            headers_elapsed_ms: expect.any(Number),
+            first_body_elapsed_ms: expect.any(Number),
+            end_elapsed_ms: expect.any(Number),
+          },
+        });
+        expect(status.provider_diagnostics).toEqual(completed.reviews[2].result.provider_diagnostics);
+        expect(status.budget_accounted_microusd).toBe(status.budget_reserved_microusd);
+        expect(status.budget_reserved_microusd).toBeGreaterThan(0);
+        expect(JSON.stringify(status)).not.toMatch(/private provider error fixture|private-ray-fixture/);
+      } else {
+        expect(status.status).toBe("completed");
+        if (id === others[1]!.request_id) {
+          expect(status.provider_diagnostics).toMatchObject({
+            transport: "generate_content",
+            phase: "processing_response",
+            first_body_elapsed_ms: expect.any(Number),
+          });
+          expect(status.provider_diagnostics).toEqual(completed.reviews[2].result.provider_diagnostics);
+        } else {
+          expect(status.provider_diagnostics).toBeUndefined();
+        }
+      }
       expect(await tool("review_status", { request_id: id }, otherToken)).toEqual({ status: "not_found" });
     }
     expect(await tool("review_many", { first, others })).toMatchObject({
-      status: "completed_without_review",
+      status: geminiTimeout ? "incomplete" : "completed_without_review",
     });
     expect(await tool("review_many", { first, others: [others[1], others[0]] })).toEqual({
       status: "conflict",

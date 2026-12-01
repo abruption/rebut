@@ -22,6 +22,8 @@
 
 新的 unknown 记录可能包含 `unknown_reason`、`provider_elapsed_ms`、供应商 ID 和 `upstream_status`，不保留正文或异常字符串。HTTP 错误之后也可能在读正文时超时，需结合字段判断。耗时不证明执行/计费已完成，也不补回历史缺失字段。
 
+Gemini 审查结果和 `review_status` 可能包含 `provider_diagnostics`。收到响应头、收到首段非空正文和请求结束的耗时以毫秒表示，仅记录观察到的节点。`response` 包含 HTTP 状态码、服务器和媒体类型分类，以及是否存在 Cloudflare Ray 响应头。分类可作为判断响应路径的线索。首段正文也可能来自错误页面。
+
 SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能留下 reserved。任何路径都不自动重放。
 
 ### Gemini Developer API

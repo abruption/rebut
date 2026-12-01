@@ -22,6 +22,8 @@
 
 新規 unknown 記録には可能な場合のみ `unknown_reason`、`provider_elapsed_ms`、プロバイダー ID、`upstream_status` を含めます。本文・例外文字列は保存しません。HTTP エラー後に本文待ちで timeout になる場合があるため併せて解釈します。経過時間は実行・請求完了の証拠ではなく、過去の欠落情報も復元しません。
 
+Gemini のレビュー結果と `review_status` には `provider_diagnostics` が含まれる場合があります。ヘッダー受信、空でない本文データの初回受信、終了までの経過時間をミリ秒で示します。各値は観測できた場合に表示します。`response` には HTTP ステータス、サーバーとメディア型の分類、Cloudflare Ray ヘッダーの有無が含まれます。分類は応答経路を調べる手がかりです。最初の本文データはエラーページの一部である場合があります。
+
 SIGINT/SIGTERM は unknown 記録と終了を試みます。SIGKILL・クラッシュ・切断は reserved を残す場合があります。自動再実行はありません。
 
 ### Gemini Developer API

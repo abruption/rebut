@@ -93,6 +93,149 @@ const mock = (payload: unknown, status = 200) =>
     .fn<typeof fetch>()
     .mockImplementation(async () => Response.json(payload, { status }));
 
+it("times Carbon headers and the first nonempty bytes of a 524 response without leaking their values", async () => {
+  let now = 1_000;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const encoder = new TextEncoder();
+  const chunks = [
+    new Uint8Array(0),
+    encoder.encode("<html>synthetic-origin-error-body</html>"),
+  ];
+  const fetcher = vi.fn<typeof fetch>(async () => {
+    now += 125_000;
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        now += 3;
+        const chunk = chunks.shift();
+        if (chunk) controller.enqueue(chunk);
+        else controller.close();
+      },
+    }, { highWaterMark: 0 }), {
+      status: 524,
+      headers: {
+        server: "Cloudflare",
+        "content-type": "text/html; charset=UTF-8",
+        "cf-ray": "synthetic-ray-value",
+        "x-private": "synthetic-private-header",
+      },
+    });
+  });
+  try {
+    const result = await runReview(input, carbonProfile, key, fetcher);
+    expect(result).toMatchObject({
+      status: "unknown", unknown_reason: "provider_http_error", upstream_status: 524,
+    });
+    expect(result.provider_diagnostics).toEqual({
+      transport: "generate_content",
+      phase: "processing_response",
+      headers_elapsed_ms: 125_000,
+      first_body_elapsed_ms: 125_006,
+      end_elapsed_ms: 125_009,
+      response: {
+        http_status: 524, server_family: "cloudflare", content_type: "html", cf_ray_present: true,
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /synthetic-origin-error-body|synthetic-ray-value|synthetic-private-header/,
+    );
+    expect(result.usage).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("omits unobserved milestones before headers and from an empty body", async () => {
+  let sendResponse!: (response: Response) => void;
+  const lateResponse = new Promise<Response>((resolve) => { sendResponse = resolve; });
+  const controller = new AbortController();
+  const fetcher = vi.fn<typeof fetch>(() => lateResponse);
+  const pending = runReview(input, profile, key, fetcher, controller.signal);
+  controller.abort();
+  const aborted = await pending;
+  const diagnostics = {
+    transport: "generate_content",
+    phase: "awaiting_headers",
+    end_elapsed_ms: expect.any(Number),
+  };
+  expect(aborted.unknown_reason).toBe("execution_aborted");
+  expect(aborted.provider_diagnostics).toEqual(diagnostics);
+  const body = new ReadableStream();
+  sendResponse(new Response(body, { status: 524 }));
+  await lateResponse;
+  expect(aborted.provider_diagnostics).toEqual(diagnostics);
+  expect(aborted.upstream_status).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  const empty = await runReview(input, profile, key, async () => new Response(null, {
+    status: 200,
+    headers: { server: "synthetic-private-server" },
+  }));
+  expect(empty.unknown_reason).toBe("response_body_missing");
+  expect(empty.provider_diagnostics).toEqual({
+    transport: "generate_content",
+    phase: "reading_body",
+    headers_elapsed_ms: expect.any(Number),
+    end_elapsed_ms: expect.any(Number),
+    response: {
+      http_status: 200, server_family: "other", content_type: "absent", cf_ray_present: false,
+    },
+  });
+});
+
+it("preserves observed response headers when the shared deadline expires before body data", async () => {
+  vi.useFakeTimers();
+  try {
+    const cancel = vi.fn();
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({ cancel }), {
+      status: 524,
+      headers: { "content-type": "text/html" },
+    }));
+    const pending = runReview(input, carbonProfile, key, fetcher);
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS);
+    const result = await pending;
+    expect(result).toMatchObject({
+      status: "unknown",
+      unknown_reason: "provider_timeout",
+      upstream_status: 524,
+      provider_diagnostics: {
+        phase: "reading_body",
+        headers_elapsed_ms: expect.any(Number),
+        end_elapsed_ms: expect.any(Number),
+        response: { http_status: 524, content_type: "html" },
+      },
+    });
+    expect(result.provider_diagnostics).not.toHaveProperty("first_body_elapsed_ms");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["completed", "incomplete", "invalid_output"] as const)(
+  "retains Gemini timings and response classification for %s",
+  async (status) => {
+    const payload = googleResponse(status === "invalid_output" ? { malformed: true } : review);
+    if (status === "incomplete") payload.candidates[0]!.finishReason = "MAX_TOKENS";
+    const result = await runReview(input, profile, key, async () => Response.json(payload, {
+      headers: { server: "ESF" },
+    }));
+    expect(result.status).toBe(status);
+    expect(result.provider_diagnostics).toMatchObject({
+      transport: "generate_content",
+      phase: "processing_response",
+      response: {
+        http_status: 200, server_family: "google", content_type: "json", cf_ray_present: false,
+      },
+    });
+    const timings = result.provider_diagnostics!;
+    expect(timings.headers_elapsed_ms).toBeGreaterThanOrEqual(0);
+    expect(timings.first_body_elapsed_ms).toBeGreaterThanOrEqual(timings.headers_elapsed_ms!);
+    expect(timings.end_elapsed_ms).toBeGreaterThanOrEqual(timings.first_body_elapsed_ms!);
+  },
+);
+
 it.each([
   {
     id: "gemini-neon",
