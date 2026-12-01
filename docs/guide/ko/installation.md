@@ -193,6 +193,8 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 4. `npx wrangler deploy --config wrangler.private.json`으로 배포합니다. 설정 전에는 503을 반환합니다.
 5. `npx wrangler secret put NAME --config wrangler.private.json`의 대화형 입력으로 아래 시크릿을 저장합니다. 값을 인자에 넣지 마세요.
 
+기존 사용자 지정 Wrangler 설정으로 Worker를 업그레이드할 때는 연결 종료를 감지할 수 있도록 `compatibility_flags`에 `enable_request_signal`을 추가합니다. stdio 브리지는 MCP `2026-07-28` 연결에서 취소 요청을 받으면 해당 리뷰의 POST를 닫습니다. 2025년 버전의 MCP 연결은 별도 취소 알림을 보냅니다. 이 무상태 Worker는 취소 알림을 별도 요청으로 처리하며 원래 POST는 계속 실행됩니다. 취소 후에는 원래 ID로 `review_status`를 조회하세요. 공급자 연결이 닫혀도 실행 및 청구 여부는 확인되지 않습니다.
+
 | Worker 시크릿        | 내용                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------- |
 | `OPENAI_API_KEY`     | OpenAI 프로필로 리뷰할 때                                                     |

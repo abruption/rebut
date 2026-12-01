@@ -191,6 +191,8 @@ Use a Worker to share budgets and request history across devices. Deployment req
 4. Deploy with `npx wrangler deploy --config wrangler.private.json`. Before configuration, the Worker returns 503.
 5. Store these secrets through the interactive `npx wrangler secret put NAME --config wrangler.private.json` prompt, never as argument values.
 
+When upgrading a Worker with an existing custom Wrangler configuration, add `enable_request_signal` to `compatibility_flags` to detect client disconnects. On cancellation, the stdio bridge closes the individual review POST on a `2026-07-28` MCP connection. A 2025-era MCP connection sends a separate cancellation notification. The stateless Worker handles it separately and the original POST continues. After a cancellation, use `review_status` with the original ID. Closing a connection to a provider leaves execution and billing unverified.
+
 | Worker secret        | Value                                                                                          |
 | -------------------- | ---------------------------------------------------------------------------------------------- |
 | `OPENAI_API_KEY`     | For reviews using OpenAI profiles                                                              |

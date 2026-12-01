@@ -259,6 +259,7 @@ export type InvalidOutputReason =
 export type UnknownReason =
   | "review_execution_error"
   | "execution_aborted"
+  | "execution_aborted_before_dispatch"
   | "request_invalid"
   | "provider_timeout"
   | "provider_transport_error"

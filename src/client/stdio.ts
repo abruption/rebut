@@ -16,7 +16,8 @@ const REVIEW_GUIDANCE =
 
 /** Runs until stdin closes or the process receives SIGINT/SIGTERM. */
 export async function serveStdio(options: RemoteOptions): Promise<void> {
-  const remote = await connectRemote(options);
+  // Modern MCP can abort one HTTP POST. Auto negotiation retains 2025-era support.
+  const remote = await connectRemote(options, "auto");
   const server = new McpServer({ name: "rebut-mcp", version: "0.7.1" });
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
@@ -80,7 +81,9 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
               };
             return await remote.callTool(
               { name: tool.name, arguments: args },
-              tool.name === "review_many" ? { signal: extra.mcpReq.signal } : undefined,
+              tool.name === "review_status"
+                ? undefined
+                : { signal: extra.mcpReq.signal },
             );
           } catch {
             return {
