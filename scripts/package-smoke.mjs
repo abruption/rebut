@@ -20,7 +20,7 @@ import {
   createMcpHandler,
   fromJsonSchema,
 } from "@modelcontextprotocol/server";
-import { verifyNpxRuntime } from "./npx-runtime-smoke.mjs";
+import { NpxProbeCleanupError, verifyNpxRuntime } from "./npx-runtime-smoke.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // The fixture includes credential-routing settings, so use the system temp
@@ -75,6 +75,7 @@ function bounded(promise, label) {
 }
 
 let server, client, transport, cliProcess;
+let retainFixture = false;
 try {
   await mkdir(config, { recursive: true, mode: 0o700 });
   await writeFile(env.NPM_CONFIG_USERCONFIG, "", { mode: 0o600 });
@@ -769,6 +770,9 @@ try {
   console.log(
     "Packed Claude artifact: isolated host registration/removal, provider review/status/dedup and metadata-only diagnostic passed; real provider calls: zero.",
   );
+} catch (error) {
+  retainFixture = error instanceof NpxProbeCleanupError;
+  throw error;
 } finally {
   if (
     cliProcess &&
@@ -782,5 +786,5 @@ try {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
-  await rm(directory, { recursive: true, force: true });
+  if (!retainFixture) await rm(directory, { recursive: true, force: true });
 }

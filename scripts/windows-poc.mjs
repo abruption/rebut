@@ -17,7 +17,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { parse } from "smol-toml";
 import { tsImport } from "tsx/esm/api";
-import { verifyNpxRuntime } from "./npx-runtime-smoke.mjs";
+import { NpxProbeCleanupError, verifyNpxRuntime } from "./npx-runtime-smoke.mjs";
 
 const npm = process.env.npm_execpath;
 assert(npm, "Run through npm run test:windows-poc.");
@@ -55,6 +55,7 @@ const env = {
 const callOptions = { timeout: 10_000, maxTotalTimeout: 10_000 };
 let client;
 let failed = false;
+let retainFixture = false;
 const stderrChecks = [];
 
 function node(args, opts = {}) {
@@ -475,6 +476,7 @@ try {
   );
 } catch (error) {
   failed = true;
+  retainFixture = error instanceof NpxProbeCleanupError;
   throw error;
 } finally {
   try {
@@ -484,12 +486,14 @@ try {
       try {
         for (const check of stderrChecks) check();
       } finally {
-        await rm(fixture, {
-          recursive: true,
-          force: true,
-          maxRetries: 5,
-          retryDelay: 100,
-        });
+        if (!retainFixture) {
+          await rm(fixture, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 100,
+          });
+        }
       }
     }
   } catch (error) {
