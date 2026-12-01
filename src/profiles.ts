@@ -1,5 +1,6 @@
 import { canExecuteProfile, ProfileSchema, StoredProfileSchema } from "./config.js";
 import type { Profile } from "./contracts.js";
+import { PROFILE_ID } from "./profile-pagination.js";
 
 export interface ProfileRecord {
   id: string;
@@ -26,11 +27,27 @@ interface ProfileRow {
   profile_json: string | null;
   updated_at: string;
 }
-const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+type ProfilePageRow = { epoch: string; generation: number } &
+  (ProfileRow | { id: null });
+
 function checkId(id: string): void {
-  if (typeof id !== "string" || !ID.test(id))
+  if (typeof id !== "string" || !PROFILE_ID.test(id))
     throw new ProfileRegistryError("INVALID_PROFILE_ID", "Invalid profile ID.");
 }
+
+function seedRecord(id: string, profile: Profile): ProfileRecord {
+  return {
+    id,
+    revision: 0,
+    enabled: canExecuteProfile(profile),
+    profile: { ...profile },
+  };
+}
+
+function byId(a: ProfileRecord, b: ProfileRecord): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 function checkRevision(revision: number): void {
   if (
     !Number.isSafeInteger(revision) ||
@@ -126,16 +143,52 @@ export class ProfileRegistry {
       if (!result.success || !Array.isArray(result.results)) throw Error();
       const records = new Map<string, ProfileRecord>();
       for (const [id, profile] of this.seeds)
-        records.set(id, {
-          id,
-          revision: 0,
-          enabled: canExecuteProfile(profile),
-          profile: { ...profile },
-        });
+        records.set(id, seedRecord(id, profile));
       for (const row of result.results) records.set(row.id, record(row));
-      return [...records.values()].sort((a, b) =>
-        a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-      );
+      return [...records.values()].sort(byId);
+    });
+  }
+
+  async listPage(after: string, limit: number) {
+    return this.storage(async () => {
+      // The left join keeps the generation even when the bounded range is empty.
+      const result = await this.db
+        .prepare(`
+        SELECT g.epoch, g.generation, p.id, p.revision, p.profile_json, p.updated_at
+        FROM review_profile_list_generation AS g
+        LEFT JOIN (
+          SELECT id, revision, profile_json, updated_at FROM review_profiles
+          WHERE id > ? ORDER BY id LIMIT ?
+        ) AS p ON 1
+        WHERE g.id = 1
+      `)
+        .bind(after, limit + 1)
+        .all<ProfilePageRow>();
+      const snapshot = result.results?.[0];
+      if (
+        !result.success ||
+        !snapshot ||
+        !/^[a-f0-9]{32}$/.test(snapshot.epoch) ||
+        !Number.isSafeInteger(snapshot.generation) ||
+        snapshot.generation < 0
+      )
+        throw Error();
+
+      const records = new Map<string, ProfileRecord>();
+      const seedIds = [...this.seeds.keys()].filter((id) => id > after).sort();
+      for (const id of seedIds.slice(0, limit + 1))
+        records.set(id, seedRecord(id, this.seeds.get(id)!));
+      // D1 supersedes seeds at the same ID, including records that hide them.
+      for (const row of result.results) {
+        if (row.id !== null) records.set(row.id, record(row));
+      }
+      const candidates = [...records.values()].sort(byId);
+      return {
+        epoch: snapshot.epoch,
+        generation: snapshot.generation,
+        candidates: candidates.slice(0, limit),
+        hasMore: candidates.length > limit,
+      };
     });
   }
 

@@ -189,9 +189,11 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 1. 소스를 체크아웃해 `npm ci --ignore-scripts`를 실행합니다. `wrangler.jsonc`를 무시되는 `wrangler.private.json`으로 복사하고 계정·Worker 이름·호스트 설정을 자신의 값으로 바꿉니다.
 2. `npx wrangler d1 create rebut-ledger --config wrangler.private.json`으로 D1을 생성하고 비공개 설정의 `DB` 바인딩에 ID를 넣습니다.
-3. `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json`으로 기존 `0001`·`0002`를 적용합니다. 업그레이드는 같은 D1과 요청 행을 유지합니다.
+3. Worker 배포 전에 `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json`으로 미적용 마이그레이션을 모두 적용합니다. `0004`는 프로필 목록을 페이지로 조회하는 데 필요합니다. 업그레이드는 같은 D1과 요청 행을 유지합니다.
 4. `npx wrangler deploy --config wrangler.private.json`으로 배포합니다. 설정 전에는 503을 반환합니다.
 5. `npx wrangler secret put NAME --config wrangler.private.json`의 대화형 입력으로 아래 시크릿을 저장합니다. 값을 인자에 넣지 마세요.
+
+기존 사용자 지정 Wrangler 설정으로 Worker를 업그레이드할 때는 연결 종료를 감지할 수 있도록 `compatibility_flags`에 `enable_request_signal`을 추가합니다. stdio 브리지는 MCP `2026-07-28` 연결에서 취소 요청을 받으면 해당 리뷰의 POST를 닫습니다. 2025년 버전의 MCP 연결은 별도 취소 알림을 보냅니다. 이 무상태 Worker는 취소 알림을 별도 요청으로 처리하며 원래 POST는 계속 실행됩니다. 취소 후에는 원래 ID로 `review_status`를 조회하세요. 공급자 연결이 닫혀도 실행 및 청구 여부는 확인되지 않습니다.
 
 | Worker 시크릿        | 내용                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------- |

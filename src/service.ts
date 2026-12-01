@@ -184,6 +184,7 @@ export async function handleReview(
   );
   if (prepared.status !== "prepared") return prepared;
   const apiKey = await loadProviderKey(prepared.review.provider, env, options);
+  checkAbort(options);
   const reserved = await ledger.reserveAll(
     principal,
     [prepared.review.reservation],

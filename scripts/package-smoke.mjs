@@ -201,6 +201,11 @@ try {
         return;
       }
       authenticatedRequests++;
+      if (request.method === "GET" && request.url?.startsWith("/v2/profiles?")) {
+        // This fixture serves the legacy Worker route only.
+        response.writeHead(404).end("Not found");
+        return;
+      }
       if (request.method === "GET" && request.url === "/profiles") {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(

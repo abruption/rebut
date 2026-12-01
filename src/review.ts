@@ -428,7 +428,7 @@ export async function runReview(
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (parentSignal?.aborted) return unknown("execution_aborted");
+    if (parentSignal?.aborted) return unknown("execution_aborted_before_dispatch");
     if (inputProvider(input) !== provider) return unknown("request_invalid");
     const body =
       serializedBody ??

@@ -1,8 +1,63 @@
 import { z } from "zod";
 import { ProfileSchema, type Config } from "./config.js";
-import { ProfileRegistry } from "./profiles.js";
+import { ProfileRegistry, type ProfileRecord } from "./profiles.js";
 import { GEMINI_PROFILE_HEADER } from "./contracts.js";
-const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
+import { geminiProfilePolicy } from "./gemini.js";
+import { sha256 } from "./service.js";
+import {
+  PROFILE_ID,
+  PROFILE_PAGE_BYTES,
+  PROFILE_PAGE_LIMIT,
+  PROFILE_PAGE_PATH,
+} from "./profile-pagination.js";
+
+const Id = z.string().regex(PROFILE_ID);
+const noStore = { "Cache-Control": "no-store" };
+// Increment when profile interpretation or visibility changes outside the policy data hashed below.
+const profileReadPolicyVersion = 1;
+
+function visible(entry: ProfileRecord, supportsGemini: boolean): boolean {
+  return supportsGemini || entry.profile?.provider !== "gemini";
+}
+
+function serializePage(
+  candidates: ProfileRecord[],
+  hasMore: boolean,
+  generation: string,
+  supportsGemini: boolean,
+): string {
+  const encoder = new TextEncoder();
+  const profiles: ProfileRecord[] = [];
+  // Reserve room for even the longest cursor, which can include hidden rows.
+  let bytes = encoder.encode(
+    JSON.stringify({
+      profiles,
+      generation,
+      next_cursor: "x".repeat(64),
+    }),
+  ).byteLength;
+  let last: string | null = null;
+  for (const entry of candidates) {
+    if (visible(entry, supportsGemini)) {
+      const recordBytes = encoder.encode(JSON.stringify(entry)).byteLength;
+      const added = recordBytes + (profiles.length > 0 ? 1 : 0);
+      if (bytes + added > PROFILE_PAGE_BYTES) {
+        if (profiles.length === 0) throw Error();
+        hasMore = true;
+        break;
+      }
+      profiles.push(entry);
+      bytes += added;
+    }
+    last = entry.id;
+  }
+  return JSON.stringify({
+    profiles,
+    generation,
+    next_cursor: hasMore ? last : null,
+  });
+}
+
 export async function profileApi(
   request: Request,
   config: Config,
@@ -14,17 +69,51 @@ export async function profileApi(
     registry = new ProfileRegistry(db, config.profiles);
   const supportsGemini = request.headers.get(GEMINI_PROFILE_HEADER) === "1";
   const reply = (body: object, status = 200) =>
-    Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
-  if (url.pathname === "/profiles") {
+    Response.json(body, { status, headers: noStore });
+  if (url.pathname === "/profiles" || url.pathname === PROFILE_PAGE_PATH) {
     if (!canRead && !isAdmin) return reply({ status: "unauthorized" }, 401);
     if (request.method !== "GET")
       return reply({ status: "method_not_allowed" }, 405);
     try {
+      if (url.pathname === PROFILE_PAGE_PATH) {
+        const params = url.searchParams;
+        const cursor = params.get("after");
+        const rawLimit = params.get("limit");
+        const limit = rawLimit === null ? PROFILE_PAGE_LIMIT : Number(rawLimit);
+        if (
+          params.getAll("after").length > 1 ||
+          params.getAll("limit").length > 1 ||
+          (cursor !== null && !PROFILE_ID.test(cursor)) ||
+          (rawLimit !== null &&
+            (!/^[1-9][0-9]{0,2}$/.test(rawLimit) || limit > PROFILE_PAGE_LIMIT))
+        )
+          return reply({ status: "invalid_profile_page" }, 400);
+
+        const { epoch, generation, candidates, hasMore } =
+          await registry.listPage(cursor ?? "", limit);
+        const seedEntries = Object.keys(config.profiles)
+          .sort()
+          .map((id) => [id, config.profiles[id]]);
+        const version = await sha256(
+          JSON.stringify([
+            epoch,
+            generation,
+            seedEntries,
+            supportsGemini,
+            profileReadPolicyVersion,
+            geminiProfilePolicy,
+          ]),
+        );
+        return new Response(
+          serializePage(candidates, hasMore, version, supportsGemini),
+          {
+            headers: { ...noStore, "Content-Type": "application/json" },
+          },
+        );
+      }
       const profiles = await registry.list();
       return reply({
-        profiles: supportsGemini
-          ? profiles
-          : profiles.filter((entry) => entry.profile?.provider !== "gemini"),
+        profiles: profiles.filter((entry) => visible(entry, supportsGemini)),
       });
     } catch {
       return reply({ status: "profile_storage_unavailable" }, 503);

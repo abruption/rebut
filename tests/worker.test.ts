@@ -33,7 +33,7 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
           name: "rebut",
           modules: [{ type: "ESModule", path: "dist/worker.js" }],
           compatibilityDate: "2026-11-12",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
           d1Databases: ["DB"],
           bindings: {
             REBUT_CONFIG: JSON.stringify({ ...cfg, limits: { ...cfg.limits, maxConcurrent } }),
@@ -254,7 +254,7 @@ it("rejects invalid Worker auth configuration and permits an absent administrato
             name: `auth-config-${index}`,
             modules: [{ type: "ESModule", path: "dist/worker.js" }],
             compatibilityDate: "2026-11-12",
-            compatibilityFlags: ["nodejs_compat"],
+            compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
             d1Databases: ["DB"],
             bindings: {
               REBUT_CONFIG: JSON.stringify(cfg),
@@ -694,7 +694,7 @@ it("keeps Worker metadata available without a provider key and never reserves a 
             name: "missing-provider",
             modules: [{ type: "ESModule", path: "dist/worker.js" }],
             compatibilityDate: "2026-11-12",
-            compatibilityFlags: ["nodejs_compat"],
+            compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
             d1Databases: ["DB"],
             bindings: {
               REBUT_CONFIG: JSON.stringify(cfg),
@@ -968,7 +968,7 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
         name: "budget-override",
         modules: [{ type: "ESModule", path: "dist/worker.js" }],
         compatibilityDate: "2026-11-12",
-        compatibilityFlags: ["nodejs_compat"],
+        compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
         d1Databases: ["DB"],
         bindings: {
           REBUT_CONFIG: JSON.stringify({

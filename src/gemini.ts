@@ -26,11 +26,13 @@ const models = new Map([
     },
   ],
 ]);
+const thinkingLevels = ["low", "medium", "high"] as const;
 export const geminiModel = (model: string) => models.get(model);
 export const geminiReasoning = (
   value: string | undefined,
-): value is "low" | "medium" | "high" =>
-  value === "low" || value === "medium" || value === "high";
+): value is (typeof thinkingLevels)[number] =>
+  thinkingLevels.some((level) => level === value);
+export const geminiProfilePolicy = { models: [...models], thinkingLevels };
 
 export function geminiModelUrl(model: string): string {
   if (!geminiModel(model)) throw Error("UNSUPPORTED_GEMINI_MODEL");

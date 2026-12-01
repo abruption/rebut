@@ -17,6 +17,7 @@ import { Ledger } from "./ledger.js";
 import { validMonthlyStartDay } from "./budget-cycle.js";
 import { parseConfig } from "./config.js";
 import { profileApi } from "./profile-api.js";
+import { PROFILE_PAGE_PATH } from "./profile-pagination.js";
 export interface Env extends ReviewEnvironment {
   AUTH_TOKENS: string;
   ADMIN_TOKEN_SHA256?: string;
@@ -74,9 +75,10 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+    const profileReadRoute =
+      url.pathname === "/profiles" || url.pathname === PROFILE_PAGE_PATH;
     const profileRoute =
-      url.pathname === "/profiles" ||
-      /^\/admin\/profiles\/[^/]+$/.test(url.pathname);
+      profileReadRoute || /^\/admin\/profiles\/[^/]+$/.test(url.pathname);
     const budgetStartDay = /^\/admin\/budget\/start-day\/([0-9]{1,2})$/.exec(
       url.pathname,
     );
@@ -132,10 +134,9 @@ export default {
             return reply({ status: "budget_storage_unavailable" }, 503);
           }
         }
-        const reader =
-          url.pathname === "/profiles"
-            ? await authenticate(request, authConfig.principals)
-            : null;
+        const reader = profileReadRoute
+          ? await authenticate(request, authConfig.principals)
+          : null;
         return await profileApi(request, config, env.DB, isAdmin, !!reader);
       }
       const principal = await authenticate(request, authConfig.principals);
@@ -187,6 +188,18 @@ export default {
         typeof parsedBody !== "object"
       )
         return new Response("Invalid request", { status: 400 });
+      const runReviewTool = async (
+        handler: typeof handleReview | typeof handleReviewMany,
+        input: unknown,
+        mcpSignal: AbortSignal,
+      ) => {
+        const work = handler(input, principal, env, {
+          signal: AbortSignal.any([mcpSignal, request.signal]),
+        });
+        // Give in-flight ledger writes time to settle after the POST closes.
+        ctx.waitUntil(work.catch(() => {}));
+        return toolResult(await work);
+      };
       const handler = createMcpHandler(
         () => {
           const server = new McpServer({ name: "rebut", version: "0.7.1" });
@@ -197,9 +210,9 @@ export default {
                 "Review explicitly supplied frozen material once. Unknown results must not be retried with a new request ID.",
               inputSchema: ReviewInputSchema,
             },
-            async (input) => {
+            async (input, extra) => {
               try {
-                return toolResult(await handleReview(input, principal, env));
+                return await runReviewTool(handleReview, input, extra.mcpReq.signal);
               } catch (error) {
                 if (error instanceof ProviderKeyUnavailable)
                   return {
@@ -226,9 +239,7 @@ export default {
             { description: REVIEW_MANY_GUIDANCE, inputSchema: ReviewManySchema },
             async (input, extra) => {
               try {
-                return toolResult(await handleReviewMany(input, principal, env, {
-                  signal: extra.mcpReq.signal,
-                }));
+                return await runReviewTool(handleReviewMany, input, extra.mcpReq.signal);
               } catch (error) {
                 return {
                   isError: true,

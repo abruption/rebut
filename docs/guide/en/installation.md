@@ -187,9 +187,11 @@ Use a Worker to share budgets and request history across devices. Deployment req
 
 1. Check out the source and run `npm ci --ignore-scripts`. Copy `wrangler.jsonc` to ignored `wrangler.private.json`; set your account, Worker name, and host configuration.
 2. Create D1 with `npx wrangler d1 create rebut-ledger --config wrangler.private.json` and put its ID in the private `DB` binding.
-3. Apply existing migrations `0001` and `0002` with `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json`. Keep the same D1 and request rows on upgrades.
+3. Apply all pending migrations with `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json` before deploying the Worker. Migration `0004` enables paginated profile reads. Keep the same D1 and request rows on upgrades.
 4. Deploy with `npx wrangler deploy --config wrangler.private.json`. Before configuration, the Worker returns 503.
 5. Store these secrets through the interactive `npx wrangler secret put NAME --config wrangler.private.json` prompt, never as argument values.
+
+When upgrading a Worker with an existing custom Wrangler configuration, add `enable_request_signal` to `compatibility_flags` to detect client disconnects. On cancellation, the stdio bridge closes the individual review POST on a `2026-07-28` MCP connection. A 2025-era MCP connection sends a separate cancellation notification. The stateless Worker handles it separately and the original POST continues. After a cancellation, use `review_status` with the original ID. Closing a connection to a provider leaves execution and billing unverified.
 
 | Worker secret        | Value                                                                                          |
 | -------------------- | ---------------------------------------------------------------------------------------------- |
