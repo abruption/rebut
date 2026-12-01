@@ -103,7 +103,7 @@ const standardTiers = new Set([
   "SERVICE_TIER_STANDARD",
 ]);
 
-function geminiUsage(value: unknown) {
+export function geminiUsage(value: unknown) {
   if (!record(value)) return;
   const input = value.promptTokenCount;
   const visible = value.candidatesTokenCount ?? 0;

@@ -264,6 +264,7 @@ export type UnknownReason =
   | "provider_timeout"
   | "provider_transport_error"
   | "provider_response_read_error"
+  | "provider_stream_error"
   | "provider_http_error"
   | "response_too_large"
   | "response_body_missing"
@@ -275,10 +276,11 @@ export type UnknownReason =
   | "response_status_unhandled";
 /** Gemini transport metadata. No response header or body value is stored here. */
 export interface GeminiProviderDiagnostics {
-  transport: "generate_content";
+  transport: "generate_content" | "stream_generate_content";
   phase: "before_request" | "awaiting_headers" | "reading_body" | "processing_response";
   headers_elapsed_ms?: number;
   first_body_elapsed_ms?: number;
+  first_event_elapsed_ms?: number;
   end_elapsed_ms: number;
   response?: {
     http_status: number;

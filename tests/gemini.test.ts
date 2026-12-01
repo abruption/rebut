@@ -93,6 +93,16 @@ const mock = (payload: unknown, status = 200) =>
     .fn<typeof fetch>()
     .mockImplementation(async () => Response.json(payload, { status }));
 
+function sseFrame(payload: unknown): string {
+  return `data: ${JSON.stringify(payload)}\r\n\r\n`;
+}
+
+function streamMock(frames: unknown[]) {
+  return vi.fn<typeof fetch>(async () => new Response(frames.map(sseFrame).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  }));
+}
+
 it("times Carbon headers and the first nonempty bytes of a 524 response without leaking their values", async () => {
   let now = 1_000;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -126,7 +136,7 @@ it("times Carbon headers and the first nonempty bytes of a 524 response without 
       status: "unknown", unknown_reason: "provider_http_error", upstream_status: 524,
     });
     expect(result.provider_diagnostics).toEqual({
-      transport: "generate_content",
+      transport: "stream_generate_content",
       phase: "processing_response",
       headers_elapsed_ms: 125_000,
       first_body_elapsed_ms: 125_006,
@@ -286,7 +296,10 @@ it.each([
           ],
         }
       : review;
-    const fetcher = mock(googleResponse(output, selectedProfile.model));
+    const payload = googleResponse(output, selectedProfile.model);
+    const fetcher = selectedProfile.model === carbonProfile.model
+      ? streamMock([payload])
+      : mock(payload);
     const result = await runReview(selected, selectedProfile, key, fetcher);
     expect(result).toMatchObject({
       status: "completed",
@@ -304,12 +317,16 @@ it.each([
     const [url, init] = fetcher.mock.calls[0]!;
     const headers = new Headers(init?.headers);
     expect(url).toBe(
-      `https://generativelanguage.googleapis.com/v1beta/models/${selectedProfile.model}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${selectedProfile.model}` +
+        (selectedProfile.model === carbonProfile.model
+          ? ":streamGenerateContent?alt=sse"
+          : ":generateContent"),
     );
     expect(headers.get("x-goog-api-key")).toBe(key);
     expect(headers.get("authorization")).toBeNull();
     expect(init?.redirect).toBe("manual");
     const body = JSON.parse(String(init?.body));
+    expect(body).toEqual(buildReviewBody(selected, selectedProfile));
     expect(body.generationConfig).toMatchObject({
       maxOutputTokens: 1024,
       thinkingConfig: { thinkingLevel: level },
@@ -660,4 +677,261 @@ it("leaves a timed-out Gemini dispatch uncertain and makes one attempt", async (
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("assembles Carbon SSE across CRLF and UTF-8 chunks while excluding thoughts", async () => {
+  const output = { ...review, summary: "항목이 사라집니다." };
+  const text = JSON.stringify(output);
+  const frames = [
+    { modelVersion: carbonProfile.model, candidates: [{ index: 0, content: { role: "model", parts: [{ text: "private thought", thought: true }] } }] },
+    { modelVersion: carbonProfile.model, candidates: [{ index: 0, content: { role: "model", parts: [{ text: text.slice(0, 15) }] } }] },
+    { modelVersion: carbonProfile.model, candidates: [{ index: 0, content: { role: "model", parts: [{ text: text.slice(15) }] }, finishReason: "STOP" }], usageMetadata },
+  ];
+  const bytes = new TextEncoder().encode(frames.map(sseFrame).join(""));
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+    start(controller) {
+      // One-byte chunks split all multibyte characters and every CRLF boundary.
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  }), { headers: { "content-type": "text/event-stream" } }));
+  const result = await runReview(input, carbonProfile, key, fetcher);
+  expect(result).toMatchObject({ status: "completed", actual_model: carbonProfile.model, review: output,
+    usage: { input_tokens: 300, output_tokens: 100, reasoning_tokens: 20 },
+    provider_diagnostics: { transport: "stream_generate_content", first_event_elapsed_ms: expect.any(Number) },
+  });
+  expect(JSON.stringify(result)).not.toContain("private thought");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("records the first complete data event before a 125 second gap and continues the same request", async () => {
+  vi.useFakeTimers();
+  try {
+    const payload = googleResponse(review, carbonProfile.model);
+    const encoder = new TextEncoder();
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(": keepalive\r\n\r\n"));
+        setTimeout(() => controller.enqueue(encoder.encode(sseFrame({
+          modelVersion: carbonProfile.model,
+        }))), 10);
+        setTimeout(() => { controller.enqueue(encoder.encode(sseFrame(payload))); controller.close(); }, 125_010);
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+    const pending = runReview(input, carbonProfile, key, fetcher);
+    await vi.advanceTimersByTimeAsync(125_010);
+    const result = await pending;
+    expect(result).toMatchObject({ status: "completed", provider_diagnostics: {
+      transport: "stream_generate_content", first_event_elapsed_ms: 10, end_elapsed_ms: 125_010,
+    } });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps interrupted or incomplete Carbon streams uncertain and never reuses early usage", async () => {
+  const response = googleResponse(review, carbonProfile.model);
+  const early = { modelVersion: carbonProfile.model, usageMetadata, candidates: [
+    { index: 0, content: response.candidates[0]!.content },
+  ] };
+  const terminalWithoutUsage = { modelVersion: carbonProfile.model, candidates: [
+    { index: 0, finishReason: "STOP" },
+  ] };
+  for (const body of [
+    sseFrame(early),
+    sseFrame(early) + sseFrame(terminalWithoutUsage),
+    sseFrame(early) + 'data: {"candidates":',
+  ]) {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    const result = await runReview(input, carbonProfile, key, fetcher);
+    expect(result.status).toBe("unknown");
+    expect(result.review).toBeUndefined();
+    expect(result.estimated_cost_microusd).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  }
+  const interrupted = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(sseFrame(early))); controller.error(new Error("interrupted")); },
+  }), { headers: { "content-type": "text/event-stream" } }));
+  const result = await runReview(input, carbonProfile, key, interrupted);
+  expect(result.status).toBe("unknown");
+  expect(result.review).toBeUndefined();
+  expect(interrupted).toHaveBeenCalledTimes(1);
+});
+
+it("rejects oversized and inconsistent Carbon SSE responses without retrying", async () => {
+  const valid = googleResponse(review, carbonProfile.model);
+  for (const [frame, expected] of [
+    [{ ...valid, modelVersion: "gemini-4-carbon-preview" }, { status: "unknown", unknown_reason: "model_mismatch" }],
+    [{ ...valid, candidates: [...valid.candidates, valid.candidates[0]] }, { status: "unknown", unknown_reason: "response_invalid_shape" }],
+    [{ ...valid, candidates: [{ ...valid.candidates[0], index: 1 }] }, { status: "unknown", unknown_reason: "response_invalid_shape" }],
+    [googleResponse({ malformed: true }, carbonProfile.model), { status: "invalid_output", invalid_output_reason: "schema_mismatch" }],
+  ] as const) {
+    const fetcher = streamMock([frame]);
+    const result = await runReview(input, carbonProfile, key, fetcher);
+    expect(result).toMatchObject(expected);
+    if (expected.status === "unknown") expect(result.estimated_cost_microusd).toBeUndefined();
+    expect(result.review).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  }
+  const oversized = vi.fn<typeof fetch>(async () => new Response("x".repeat(1_000_001), {
+    headers: { "content-type": "text/event-stream" },
+  }));
+  expect(await runReview(input, carbonProfile, key, oversized)).toMatchObject({
+    status: "unknown", unknown_reason: "response_too_large",
+  });
+  expect(oversized).toHaveBeenCalledTimes(1);
+});
+
+it("accepts a terminal Carbon prompt refusal with final usage", async () => {
+  const fetcher = streamMock([{ modelVersion: carbonProfile.model,
+    promptFeedback: { blockReason: "SAFETY" },
+    usageMetadata: { promptTokenCount: 0, totalTokenCount: 0 },
+  }]);
+  expect(await runReview(input, carbonProfile, key, fetcher)).toMatchObject({
+    status: "refused", estimated_cost_microusd: 0,
+    provider_diagnostics: { transport: "stream_generate_content", first_event_elapsed_ms: expect.any(Number) },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["STOP", "completed"],
+  ["MAX_TOKENS", "incomplete"],
+  ["SAFETY", "refused"],
+] as const)("settles a Carbon %s terminal frame whose content omits empty parts", async (finishReason, status) => {
+  const fetcher = streamMock([
+    {
+      modelVersion: carbonProfile.model,
+      candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(review) }] } }],
+    },
+    {
+      candidates: [{ content: { role: "model" }, finishReason }],
+      usageMetadata,
+    },
+  ]);
+  const result = await runReview(input, carbonProfile, key, fetcher);
+  expect(result).toMatchObject({
+    status,
+    usage: { input_tokens: 300, output_tokens: 100, reasoning_tokens: 20 },
+    estimated_cost_microusd: 3_200,
+  });
+  expect(result.review).toEqual(status === "completed" ? review : undefined);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["application/json", '{"candidates":[]}', "response_invalid_shape", undefined],
+  ["text/event-stream", 'event: error\ndata: {"message":"private provider error"}\n\n', "provider_stream_error", undefined],
+  ["text/event-stream", 'data: {"error":{"status":"UNAVAILABLE","message":"private provider error"}}\n\n', "provider_stream_error", "UNAVAILABLE"],
+] as const)("leaves an unexpected %s Carbon response uncertain", async (type, body, reason, code) => {
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(body, {
+    headers: { "Content-Type": type },
+  }));
+  const result = await runReview(input, carbonProfile, key, fetcher);
+  expect(result).toMatchObject({ status: "unknown", unknown_reason: reason });
+  expect(result.upstream_error_code).toBe(code);
+  expect(result.estimated_cost_microusd).toBeUndefined();
+  expect(JSON.stringify(result)).not.toContain("private provider error");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("cannot replace terminal Carbon usage with conflicting lower usage", async () => {
+  const terminal = googleResponse(review, carbonProfile.model);
+  const larger = {
+    ...usageMetadata, candidatesTokenCount: 2_000, totalTokenCount: 2_320,
+  };
+  const conflicting = streamMock([
+    { ...terminal, usageMetadata: larger },
+    { usageMetadata },
+  ]);
+  const rejected = await runReview(input, carbonProfile, key, conflicting);
+  expect(rejected).toMatchObject({ status: "unknown", unknown_reason: "usage_invalid" });
+  expect(rejected.estimated_cost_microusd).toBeUndefined();
+  expect(rejected.review).toBeUndefined();
+  expect(conflicting).toHaveBeenCalledTimes(1);
+
+  const consistent = streamMock([terminal, { usageMetadata }]);
+  expect(await runReview(input, carbonProfile, key, consistent)).toMatchObject({
+    status: "completed", estimated_cost_microusd: 3_200,
+  });
+  const sparse = { promptTokenCount: 300, candidatesTokenCount: 80, totalTokenCount: 380 };
+  const normalized = streamMock([
+    { ...terminal, usageMetadata: sparse, candidates: [{
+      finishReason: "STOP",
+      content: { role: "model", parts: [{ text: JSON.stringify(review) }] },
+    }] },
+    { usageMetadata: {
+      ...sparse, thoughtsTokenCount: 0, cachedContentTokenCount: 0,
+      toolUsePromptTokenCount: 0, serviceTier: "STANDARD",
+    } },
+  ]);
+  expect(await runReview(input, carbonProfile, key, normalized)).toMatchObject({
+    status: "completed", usage: { reasoning_tokens: 0 }, estimated_cost_microusd: 2_800,
+  });
+  const { usageMetadata: terminalUsage, ...withoutUsage } = terminal;
+  const lateUsage = vi.fn<typeof fetch>(async () => new Response(
+    sseFrame(withoutUsage) + sseFrame({ usageMetadata: terminalUsage }) + ": trailing keepalive",
+    { headers: { "Content-Type": "text/event-stream" } },
+  ));
+  expect(await runReview(input, carbonProfile, key, lateUsage)).toMatchObject({
+    status: "completed", estimated_cost_microusd: 3_200,
+  });
+});
+
+it("rejects Carbon streams that never supply the model role or mix candidates with a prompt block", async () => {
+  const terminal = googleResponse(review, carbonProfile.model);
+  const [{ content, ...candidate }] = terminal.candidates;
+  const blocked = {
+    modelVersion: carbonProfile.model,
+    promptFeedback: { blockReason: "SAFETY" },
+    usageMetadata: { promptTokenCount: 0, totalTokenCount: 0 },
+  };
+  for (const frames of [
+    [{ ...terminal, candidates: [{ ...candidate, content: { parts: content.parts } }] }],
+    [{ ...blocked, candidates: null }],
+    [{ candidates: [{ content: { role: "model", parts: [] } }] }, blocked],
+  ]) {
+    const result = await runReview(input, carbonProfile, key, streamMock(frames));
+    expect(result).toMatchObject({ status: "unknown", unknown_reason: "response_invalid_shape" });
+    expect(result.estimated_cost_microusd).toBeUndefined();
+  }
+});
+
+it("cancels a Carbon stream after the first event without settling partial usage", async () => {
+  const stop = new AbortController();
+  let notify!: () => void;
+  const nextRead = new Promise<void>((resolve) => { notify = resolve; });
+  const cancel = vi.fn();
+  let first = true;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (first) {
+        first = false;
+        controller.enqueue(new TextEncoder().encode(sseFrame({
+          modelVersion: carbonProfile.model,
+          candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }],
+          usageMetadata,
+        })));
+      } else {
+        notify();
+        return new Promise(() => {});
+      }
+    },
+    cancel,
+  }, { highWaterMark: 0 });
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(body, {
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  const pending = runReview(input, carbonProfile, key, fetcher, stop.signal);
+  await nextRead;
+  stop.abort();
+  const result = await pending;
+  expect(result).toMatchObject({
+    status: "unknown",
+    unknown_reason: "execution_aborted",
+    provider_diagnostics: { first_event_elapsed_ms: expect.any(Number) },
+  });
+  expect(result.usage).toBeUndefined();
+  expect(result.estimated_cost_microusd).toBeUndefined();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

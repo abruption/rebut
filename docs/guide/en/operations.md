@@ -24,6 +24,8 @@ New unknown records may include `unknown_reason`, `provider_elapsed_ms`, provide
 
 Gemini review outcomes and `review_status` can include `provider_diagnostics`. Header, first nonempty body, and end timings are elapsed milliseconds, and each milestone appears when observed. `response` contains the HTTP status, server and media type categories, and whether a Cloudflare Ray header was present. Treat those categories as hints about the response path. The first body bytes may come from an error page.
 
+Gemini 4 Carbon uses Google's streaming endpoint. When Rebut receives a Gemini event, `first_event_elapsed_ms` records when the first one arrived. A completed review still requires a finished stream, validated usage, and a valid review result.
+
 SIGINT/SIGTERM attempt to record unknown and close. SIGKILL, crashes, and network loss can leave reserved rows. No path automatically replays the call.
 
 ### Gemini Developer API

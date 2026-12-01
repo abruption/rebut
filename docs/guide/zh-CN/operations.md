@@ -24,6 +24,8 @@
 
 Gemini 审查结果和 `review_status` 可能包含 `provider_diagnostics`。收到响应头、收到首段非空正文和请求结束的耗时以毫秒表示，仅记录观察到的节点。`response` 包含 HTTP 状态码、服务器和媒体类型分类，以及是否存在 Cloudflare Ray 响应头。分类可作为判断响应路径的线索。首段正文也可能来自错误页面。
 
+Gemini 4 Carbon 使用 Google 的流式 API。`first_event_elapsed_ms` 记录收到首个 Gemini 事件的耗时。流结束且用量与审查结果通过验证后，Rebut 才会将请求标记为完成。
+
 SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能留下 reserved。任何路径都不自动重放。
 
 ### Gemini Developer API

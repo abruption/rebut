@@ -11,6 +11,8 @@ import {
   geminiModelUrl,
   normalizeGeminiResponse,
 } from "./gemini.js";
+import { GeminiStreamError, readGeminiStream } from "./gemini-stream.js";
+import { readProviderText, ResponseReadError } from "./provider-response.js";
 import { profileProvider, inputProvider } from "./contracts.js";
 import { PROVIDER_TIMEOUT_MS } from "./timeouts.js";
 import {
@@ -276,63 +278,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const safeMetadata = (v: unknown): string | undefined =>
   typeof v === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(v) ? v : undefined;
 
-class ResponseReadError extends Error {
-  constructor(public readonly reason: UnknownReason) {
-    super("Bounded provider response rejected");
-  }
-}
-
 export async function boundedJson(
   response: Response,
   signal: AbortSignal,
   onFirstBody?: () => void,
 ): Promise<unknown> {
-  const maxBytes = 1_000_000;
-  const length = response.headers.get("content-length");
-  if (length && Number(length) > maxBytes) {
-    void response.body?.cancel().catch(() => {});
-    throw new ResponseReadError("response_too_large");
-  }
-  if (!response.body) throw new ResponseReadError("response_body_missing");
-  const reader = response.body.getReader();
-  const cancel = () => {
-    void reader.cancel().catch(() => {});
-  };
-  signal.addEventListener("abort", cancel, { once: true });
-  if (signal.aborted) cancel();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  const chunks: string[] = [];
+  await readProviderText(response, signal, (text) => chunks.push(text), onFirstBody);
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (total === 0 && value.byteLength > 0 && !signal.aborted)
-        onFirstBody?.();
-      total += value.byteLength;
-      if (total > maxBytes) throw new ResponseReadError("response_too_large");
-      chunks.push(value);
-    }
-    const all = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      all.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(all);
-    } catch {
-      throw new ResponseReadError("response_invalid_encoding");
-    }
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      throw new ResponseReadError("response_invalid_json");
-    }
-  } finally {
-    signal.removeEventListener("abort", cancel);
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    return JSON.parse(chunks.join("")) as unknown;
+  } catch {
+    throw new ResponseReadError("response_invalid_json");
   }
 }
 
@@ -351,10 +307,14 @@ export function compatibleModel(
   );
 }
 
+function responseMediaType(response: Response): string | undefined {
+  return response.headers.get("content-type")
+    ?.split(";", 1)[0]?.trim().toLowerCase();
+}
+
 function geminiResponseHints(response: Response): NonNullable<GeminiProviderDiagnostics["response"]> {
   const server = response.headers.get("server")?.trim().toLowerCase();
-  const mediaType = response.headers.get("content-type")
-    ?.split(";", 1)[0]?.trim().toLowerCase();
+  const mediaType = responseMediaType(response);
   const serverFamily =
     server === undefined ? "absent"
       : server === "cloudflare" ? "cloudflare"
@@ -383,8 +343,13 @@ export async function runReview(
   serializedBody?: string,
 ): Promise<ReviewOutcome> {
   const provider = profileProvider(profile);
+  const streamGemini = provider === "gemini" && profile.model === "gemini-4-carbon";
   const diagnostics: GeminiProviderDiagnostics | undefined = provider === "gemini"
-    ? { transport: "generate_content", phase: "before_request", end_elapsed_ms: 0 }
+    ? {
+        transport: streamGemini ? "stream_generate_content" : "generate_content",
+        phase: "before_request",
+        end_elapsed_ms: 0,
+      }
     : undefined;
   const diagnosticStart = diagnostics ? performance.now() : 0;
   const diagnosticElapsed = () => Math.max(0, Math.floor(performance.now() - diagnosticStart));
@@ -441,7 +406,8 @@ export async function runReview(
         if (diagnostics) diagnostics.phase = "awaiting_headers";
         const res = await fetcher(
           provider === "gemini"
-            ? geminiModelUrl(profile.model) + ":generateContent"
+            ? geminiModelUrl(profile.model) +
+              (streamGemini ? ":streamGenerateContent?alt=sse" : ":generateContent")
             : provider === "anthropic"
               ? "https://api.anthropic.com/v1/messages"
               : "https://api.openai.com/v1/responses",
@@ -457,6 +423,7 @@ export async function runReview(
                   ? { "x-goog-api-key": apiKey }
                   : { Authorization: `Bearer ${apiKey}` }),
               "Content-Type": "application/json",
+              ...(streamGemini ? { Accept: "text/event-stream" } : {}),
             },
             body,
             signal: controller.signal,
@@ -503,10 +470,16 @@ export async function runReview(
             upstream_error_code,
           };
         }
-        return {
-          api_request_id,
-          payload: await boundedJson(res, controller.signal, onFirstBody),
-        };
+        if (streamGemini && responseMediaType(res) !== "text/event-stream") {
+          void res.body?.cancel().catch(() => {});
+          throw new ResponseReadError("response_invalid_shape");
+        }
+        const payload = streamGemini
+          ? await readGeminiStream(res, controller.signal, onFirstBody, () => {
+              if (diagnostics) diagnostics.first_event_elapsed_ms = diagnosticElapsed();
+            })
+          : await boundedJson(res, controller.signal, onFirstBody);
+        return { api_request_id, payload };
       })(),
       new Promise<undefined>((resolve) => {
         timeout = setTimeout(() => {
@@ -645,6 +618,8 @@ export async function runReview(
     if (!parsedUsage.success) return unknown("usage_invalid");
     return { ...base, status: "completed", review: output };
   } catch (error) {
+    if (error instanceof GeminiStreamError && !controller.signal.aborted)
+      base.upstream_error_code = error.upstreamErrorCode;
     return unknown(
       !requestStarted
         ? "request_invalid"
