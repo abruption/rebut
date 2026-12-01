@@ -12,6 +12,7 @@ import {
   normalizeGeminiResponse,
 } from "./gemini.js";
 import { GeminiStreamError, readGeminiStream } from "./gemini-stream.js";
+import { buildCarbonInteractionBody } from "./gemini-interactions.js";
 import { readProviderText, ResponseReadError } from "./provider-response.js";
 import { profileProvider, inputProvider } from "./contracts.js";
 import { PROVIDER_TIMEOUT_MS } from "./timeouts.js";
@@ -79,6 +80,13 @@ export function buildReviewBody(input: ReviewInput, profile: Profile) {
       },
     },
   };
+}
+
+export function buildCarbonBackgroundReviewBody(input: ReviewInput, profile: Profile) {
+  const body = buildReviewBody(input, profile);
+  if (!("generationConfig" in body) || !input.gemini_background)
+    throw Error("INVALID_CARBON_BACKGROUND_REQUEST");
+  return buildCarbonInteractionBody(body, profile);
 }
 
 function cost(
@@ -376,11 +384,6 @@ export async function runReview(
       Math.max(0, Date.now() - started),
     ),
   });
-  const invalid = (reason: InvalidOutputReason): ReviewOutcome => ({
-    ...base,
-    status: "invalid_output",
-    invalid_output_reason: reason,
-  });
   let interrupted = false;
   let onAbort: (() => void) | undefined;
   const cancellation = new Promise<undefined>((resolve) => {
@@ -394,7 +397,7 @@ export async function runReview(
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     if (parentSignal?.aborted) return unknown("execution_aborted_before_dispatch");
-    if (inputProvider(input) !== provider) return unknown("request_invalid");
+    if (input.gemini_background || inputProvider(input) !== provider) return unknown("request_invalid");
     const body =
       serializedBody ??
       JSON.stringify(buildReviewBody(ReviewInputSchema.parse(input), profile));
@@ -508,115 +511,15 @@ export async function runReview(
           ? "provider_http_error"
           : "response_invalid_shape",
       );
-    base.response_id = safeMetadata(response.id);
-    base.actual_model = safeMetadata(response.model);
-    if (
-      (provider === "anthropic" && response.__anthropic_shape_invalid === true) ||
-      (provider === "gemini" && response.__gemini_shape_invalid === true)
-    )
-      return unknown("response_invalid_shape");
-    if (!compatibleModel(base.actual_model, profile.model, provider))
-      return unknown("model_mismatch");
-    if (provider === "anthropic" && response.__anthropic_usage_valid !== true)
-      return unknown("usage_invalid");
-    const parsedUsage = UsageSchema.safeParse(response.usage);
-    if (provider === "gemini") {
-      if (!parsedUsage.success) return unknown("usage_invalid");
-      if (response.status !== "completed" && response.status !== "incomplete")
-        return unknown("response_status_unhandled");
-    }
-    if (parsedUsage.success) {
-      const usage = parsedUsage.data;
-      base.usage = {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cached_tokens: usage.input_tokens_details.cached_tokens,
-        reasoning_tokens: usage.output_tokens_details.reasoning_tokens,
-      } satisfies ReviewUsage;
-      if (
-        (provider === "anthropic" && response.__anthropic_reasoning_reported !== true) ||
-        (provider === "gemini" && response.__gemini_reasoning_reported !== true)
-      )
-        delete (base.usage as ReviewUsage).reasoning_tokens;
-      base.estimated_cost_microusd = cost(
-        usage.input_tokens,
-        usage.output_tokens,
-        profile,
-      );
-      if (provider === "gemini") {
-        const reservation = estimateReservation(input, profile, body);
-        if (
-          usage.output_tokens > profile.maxOutputTokens ||
-          base.estimated_cost_microusd > reservation
-        )
-          return invalid("usage_over_cap");
-      }
-    }
-    if (response.status === "incomplete")
-      return { ...base, status: "incomplete" };
-    if (response.status !== "completed" || !Array.isArray(response.output))
-      return unknown("response_status_unhandled");
-    const texts: string[] = [];
-    let refused = false;
-    for (const item of response.output) {
-      if (!isRecord(item)) return invalid("unexpected_output_item");
-      if (item.type === "reasoning") continue;
-      if (
-        item.type !== "message" ||
-        item.role !== "assistant" ||
-        item.status !== "completed" ||
-        !Array.isArray(item.content)
-      )
-        return invalid("invalid_message");
-      // Structured Outputs apply to the final assistant answer. Intermediate
-      // commentary can be plain text and must not be parsed or merged with it.
-      if (item.phase === "commentary") continue;
-      if (item.phase != null && item.phase !== "final_answer")
-        return invalid("unsupported_message_phase");
-      for (const content of item.content) {
-        if (!isRecord(content)) return invalid("invalid_content");
-        if (content.type === "refusal") refused = true;
-        else if (
-          content.type === "output_text" &&
-          typeof content.text === "string"
-        )
-          texts.push(content.text);
-        else return invalid("unsupported_content");
-      }
-    }
-    if (refused) return { ...base, status: "refused" };
-    if (texts.length === 0) return invalid("missing_final_output");
-    if (texts.length !== 1) return invalid("multiple_final_outputs");
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(texts[0]!);
-    } catch {
-      return invalid("invalid_json");
-    }
-    const parsed = input.result_format
-      ? {
-          result: ExtendedReviewSchema.safeParse(decoded),
-          criteria: input.result_format.criterion_ids,
-        }
-      : { result: ReviewSchema.safeParse(decoded), criteria: null };
-    if (!parsed.result.success) return invalid("schema_mismatch");
-    const ranges = evidenceRanges(input);
-    if (
-      !parsed.result.data.findings.every((finding) => grounded(ranges, finding))
-    )
-      return invalid("ungrounded_finding");
-    let output = parsed.result.data;
-    if (parsed.criteria) {
-      const normalized = normalizedCoverage(
-        parsed.result.data,
-        parsed.criteria,
-        ranges,
-      );
-      if (!normalized) return invalid("invalid_requirement_coverage");
-      output = normalized;
-    }
-    if (!parsedUsage.success) return unknown("usage_invalid");
-    return { ...base, status: "completed", review: output };
+    return finalizeReview(
+      response,
+      input,
+      profile,
+      provider,
+      provider === "gemini" ? estimateReservation(input, profile, body) : 0,
+      base,
+      unknown,
+    );
   } catch (error) {
     if (error instanceof GeminiStreamError && !controller.signal.aborted)
       base.upstream_error_code = error.upstreamErrorCode;
@@ -638,4 +541,151 @@ export async function runReview(
     if (onAbort) parentSignal?.removeEventListener("abort", onAbort);
     if (timeout !== undefined) clearTimeout(timeout);
   }
+}
+
+/** Validate and settle a retrieved Carbon payload using the admitted request's limits. */
+export function finalizeCarbonInteraction(
+  input: ReviewInput,
+  profile: Profile,
+  authorizedReservation: number,
+  payload: unknown,
+): ReviewOutcome {
+  const base: ReviewOutcome = {
+    status: "unknown",
+    requested_model: profile.model,
+    price_version: profile.priceVersion,
+  };
+  return finalizeReview(
+    normalizeGeminiResponse(payload),
+    input,
+    profile,
+    "gemini",
+    authorizedReservation,
+    base,
+    (reason) => ({ ...base, status: "unknown", unknown_reason: reason }),
+  );
+}
+
+function finalizeReview(
+  response: Record<string, unknown>,
+  input: ReviewInput,
+  profile: Profile,
+  provider: Provider,
+  authorizedReservation: number,
+  base: ReviewOutcome,
+  unknown: (reason: UnknownReason) => ReviewOutcome,
+): ReviewOutcome {
+  const invalid = (reason: InvalidOutputReason): ReviewOutcome => ({
+    ...base,
+    status: "invalid_output",
+    invalid_output_reason: reason,
+  });
+  base.response_id = safeMetadata(response.id);
+  base.actual_model = safeMetadata(response.model);
+  if (
+    (provider === "anthropic" && response.__anthropic_shape_invalid === true) ||
+    (provider === "gemini" && response.__gemini_shape_invalid === true)
+  )
+    return unknown("response_invalid_shape");
+  if (!compatibleModel(base.actual_model, profile.model, provider))
+    return unknown("model_mismatch");
+  if (provider === "anthropic" && response.__anthropic_usage_valid !== true)
+    return unknown("usage_invalid");
+  const parsedUsage = UsageSchema.safeParse(response.usage);
+  if (provider === "gemini") {
+    if (!parsedUsage.success) return unknown("usage_invalid");
+    if (response.status !== "completed" && response.status !== "incomplete")
+      return unknown("response_status_unhandled");
+  }
+  if (parsedUsage.success) {
+    const usage = parsedUsage.data;
+    base.usage = {
+      input_tokens: usage.input_tokens,
+      output_tokens: usage.output_tokens,
+      cached_tokens: usage.input_tokens_details.cached_tokens,
+      reasoning_tokens: usage.output_tokens_details.reasoning_tokens,
+    } satisfies ReviewUsage;
+    if (
+      (provider === "anthropic" && response.__anthropic_reasoning_reported !== true) ||
+      (provider === "gemini" && response.__gemini_reasoning_reported !== true)
+    )
+      delete (base.usage as ReviewUsage).reasoning_tokens;
+    base.estimated_cost_microusd = cost(
+      usage.input_tokens,
+      usage.output_tokens,
+      profile,
+    );
+    if (provider === "gemini") {
+      if (
+        usage.output_tokens > profile.maxOutputTokens ||
+        base.estimated_cost_microusd > authorizedReservation
+      )
+        return invalid("usage_over_cap");
+    }
+  }
+  if (response.status === "incomplete")
+    return { ...base, status: "incomplete" };
+  if (response.status !== "completed" || !Array.isArray(response.output))
+    return unknown("response_status_unhandled");
+  const texts: string[] = [];
+  let refused = false;
+  for (const item of response.output) {
+    if (!isRecord(item)) return invalid("unexpected_output_item");
+    if (item.type === "reasoning") continue;
+    if (
+      item.type !== "message" ||
+      item.role !== "assistant" ||
+      item.status !== "completed" ||
+      !Array.isArray(item.content)
+    )
+      return invalid("invalid_message");
+    // Structured Outputs apply to the final assistant answer. Intermediate
+    // commentary can be plain text and must not be parsed or merged with it.
+    if (item.phase === "commentary") continue;
+    if (item.phase != null && item.phase !== "final_answer")
+      return invalid("unsupported_message_phase");
+    for (const content of item.content) {
+      if (!isRecord(content)) return invalid("invalid_content");
+      if (content.type === "refusal") refused = true;
+      else if (
+        content.type === "output_text" &&
+        typeof content.text === "string"
+      )
+        texts.push(content.text);
+      else return invalid("unsupported_content");
+    }
+  }
+  if (refused) return { ...base, status: "refused" };
+  if (texts.length === 0) return invalid("missing_final_output");
+  if (texts.length !== 1) return invalid("multiple_final_outputs");
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(texts[0]!);
+  } catch {
+    return invalid("invalid_json");
+  }
+  const parsed = input.result_format
+    ? {
+        result: ExtendedReviewSchema.safeParse(decoded),
+        criteria: input.result_format.criterion_ids,
+      }
+    : { result: ReviewSchema.safeParse(decoded), criteria: null };
+  if (!parsed.result.success) return invalid("schema_mismatch");
+  const ranges = evidenceRanges(input);
+  if (
+    !parsed.result.data.findings.every((finding) => grounded(ranges, finding))
+  )
+    return invalid("ungrounded_finding");
+  let output = parsed.result.data;
+  if (parsed.criteria) {
+    const normalized = normalizedCoverage(
+      parsed.result.data,
+      parsed.criteria,
+      ranges,
+    );
+    if (!normalized) return invalid("invalid_requirement_coverage");
+    output = normalized;
+  }
+  if (!parsedUsage.success) return unknown("usage_invalid");
+  return { ...base, status: "completed", review: output };
 }

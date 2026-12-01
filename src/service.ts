@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   ReviewInputSchema,
   inputHash,
@@ -6,11 +7,23 @@ import {
   type Provider,
   type ReviewInput,
 } from "./contracts.js";
-import { parseConfig } from "./config.js";
+import { parseConfig, StoredProfileSchema } from "./config.js";
 import { Ledger, type LedgerRow, type Reservation } from "./ledger.js";
 import { ProfileRegistry } from "./profiles.js";
-import { buildReviewBody, estimateReservation, runReview } from "./review.js";
+import {
+  buildCarbonBackgroundReviewBody,
+  buildReviewBody,
+  estimateReservation,
+  finalizeCarbonInteraction,
+  runReview,
+} from "./review.js";
 import { expandReviewMany, ReviewManySchema } from "./review-many.js";
+import {
+  deleteCarbonInteraction,
+  getCarbonInteraction,
+  isCarbonInteractionId,
+  submitCarbonInteraction,
+} from "./gemini-interactions.js";
 
 export class ProviderKeyUnavailable extends Error {
   constructor() {
@@ -24,6 +37,7 @@ export interface ReviewEnvironment {
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  REBUT_CARBON_BACKGROUND?: string;
 }
 export interface ReviewExecutionOptions {
   loadApiKey?: (provider: Provider) => Promise<string>;
@@ -39,16 +53,22 @@ export async function sha256(value: string) {
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
-export function metadata(row: {
-  state: string;
-  input_sha256: string;
-  metadata: string | null;
-}) {
+export function metadata(row: Pick<LedgerRow, "state" | "input_sha256" | "metadata" |
+  "background_params" | "background_interaction_id" | "background_deleted_at">) {
+  const saved = row.metadata ? JSON.parse(row.metadata) : {};
+  const background = row.background_params != null;
+  const hasHandle = isCarbonInteractionId(row.background_interaction_id);
+  const backgroundState = row.background_deleted_at ? "deleted"
+    : hasHandle ? (row.state === "reserved" ? "submitted"
+      : row.state === "unknown" ? "lookup_unconfirmed" : "settled")
+    : saved.unknown_reason === "execution_aborted_before_dispatch" ? "not_started"
+    : row.state === "reserved" ? "submitting" : "submission_unconfirmed";
   return {
-    ...(row.metadata ? JSON.parse(row.metadata) : {}),
+    ...saved,
     status: row.state,
     input_sha256: row.input_sha256,
-    result_replay_available: false,
+    ...(background ? { execution_mode: "gemini_background", background_state: backgroundState } : {}),
+    result_replay_available: background && row.state === "completed" && hasHandle && !row.background_deleted_at,
   };
 }
 
@@ -97,7 +117,11 @@ async function prepareReview(
       expected_provider: inputProvider(input),
       profile_provider: provider,
     };
-  const body = JSON.stringify(buildReviewBody(input, profile));
+  if (input.gemini_background && profile.model !== "gemini-4-carbon")
+    return { status: "background_profile_unsupported" as const };
+  const body = JSON.stringify(input.gemini_background
+    ? buildCarbonBackgroundReviewBody(input, profile)
+    : buildReviewBody(input, profile));
   const snapshot = {
     requested_provider: provider,
     bundle_schema_version: input.schema_version,
@@ -114,6 +138,9 @@ async function prepareReview(
     profile: input.profile,
     amount: estimateReservation(input, profile, body),
     metadata: snapshot,
+    ...(input.gemini_background
+      ? { backgroundParams: JSON.stringify({ profile, revision: selected.revision }) }
+      : {}),
   };
   return {
     status: "prepared" as const,
@@ -177,6 +204,8 @@ export async function handleReview(
     return existing.fingerprint === fingerprint
       ? metadata(existing)
       : { status: "conflict" };
+  if (input.gemini_background && !(await backgroundAdmitted(env, ledger)))
+    return { status: "background_unavailable" };
   const prepared = await prepareReview(
     input,
     fingerprint,
@@ -225,6 +254,9 @@ export async function handleReviewMany(
     return existing.status === "existing"
       ? groupResult(inputs, existing.rows.map(metadata))
       : { status: existing.status };
+  if (inputs.some(({ gemini_background }) => gemini_background) &&
+      !(await backgroundAdmitted(env, ledger)))
+    return { status: "background_unavailable" };
 
   if (config.limits.maxConcurrent < inputs.length) {
     return {
@@ -325,6 +357,8 @@ async function executeReview(
   options: ReviewExecutionOptions,
   keepUnconfirmedResult = false,
 ) {
+  if (input.gemini_background)
+    return startBackground(body, apiKey, ledger, row, options);
   const principal = row.principal;
   let outcome;
   const started = Date.now();
@@ -381,4 +415,179 @@ async function executeReview(
     input_sha256: input.input_sha256,
     result_replay_available: false,
   };
+}
+
+const BackgroundParamsSchema = z.strictObject({
+  profile: StoredProfileSchema.refine(
+    (profile) => profile.provider === "gemini" && profile.model === "gemini-4-carbon",
+  ),
+  revision: z.number().int().nonnegative(),
+});
+
+async function backgroundAdmitted(env: ReviewEnvironment, ledger: Ledger) {
+  return env.REBUT_CARBON_BACKGROUND === "true" && await ledger.backgroundReady();
+}
+
+// D1 may acknowledge an update late or lose the acknowledgement after commit.
+async function observedBackgroundRow(
+  ledger: Ledger,
+  row: LedgerRow,
+  write: () => Promise<LedgerRow | null>,
+): Promise<LedgerRow> {
+  try {
+    const updated = await write();
+    if (updated) return updated;
+  } catch {
+    // Only trust a persisted write. Reads and further validation happen below.
+  }
+  const current = await ledger.get(row.principal, row.request_id);
+  if (!current || current.claim !== row.claim || current.fingerprint !== row.fingerprint)
+    throw Error("BACKGROUND_CLAIM_UNCONFIRMED");
+  return current;
+}
+
+async function startBackground(
+  body: string,
+  apiKey: string,
+  ledger: Ledger,
+  row: LedgerRow,
+  options: ReviewExecutionOptions,
+) {
+  const prior = JSON.parse(row.metadata ?? "{}");
+  if (options.signal?.aborted) {
+    const current = await observedBackgroundRow(ledger, row, () => ledger.finishBackground(
+      row, "incomplete", 0, { ...prior, unknown_reason: "execution_aborted_before_dispatch" },
+    ));
+    return current.state === "incomplete"
+      ? statusMetadata(current)
+      : { ...statusMetadata(current), ledger_status: "unconfirmed" };
+  }
+
+  // Keep the original create alive long enough to persist the accepted ID even
+  // if the caller disconnects. The transport has its own short deadline.
+  const result = await submitCarbonInteraction(apiKey, body, options.fetcher);
+  if (result.status === "accepted") {
+    const current = await observedBackgroundRow(ledger, row, () =>
+      ledger.attachBackgroundInteraction(row, result.id));
+    return current.background_interaction_id === result.id
+      ? statusMetadata(current)
+      : { ...statusMetadata(current), ledger_status: "unconfirmed" };
+  }
+  const current = await observedBackgroundRow(ledger, row, () => ledger.finishBackground(
+    row, "unknown", undefined, {
+      ...prior,
+      unknown_reason: "background_submission_unconfirmed",
+      ...(result.httpStatus === undefined ? {} : { upstream_status: result.httpStatus }),
+    },
+  ));
+  return current.state === "unknown"
+    ? statusMetadata(current)
+    : { ...statusMetadata(current), ledger_status: "unconfirmed" };
+}
+
+export async function handleReviewResume(
+  raw: unknown,
+  principal: string,
+  env: ReviewEnvironment,
+  options: ReviewExecutionOptions = {},
+) {
+  const input = ReviewInputSchema.parse(raw);
+  if (!input.gemini_background) return { status: "background_consent_required" };
+  if (await inputHash(input) !== input.input_sha256) return { status: "input_hash_mismatch" };
+  const ledger = new Ledger(env.DB);
+  const row = await ledger.get(principal, input.request_id);
+  if (!row?.background_params) return { status: "not_found" };
+  // A grouped reservation has the group's fingerprint. The member hash
+  // and profile still bind the exact evidence, provider, and storage consent.
+  if (row.input_sha256 !== input.input_sha256 || row.profile !== input.profile)
+    return { status: "conflict" };
+  const handle = row.background_interaction_id;
+  if (row.background_deleted_at)
+    return { ...statusMetadata(row), status: "deleted" };
+  if (!isCarbonInteractionId(handle) || !["reserved", "unknown", "completed"].includes(row.state))
+    return statusMetadata(row);
+
+  const frozen = BackgroundParamsSchema.parse(JSON.parse(row.background_params));
+  const result = await getCarbonInteraction(
+    await loadProviderKey("gemini", env, options), handle, options.fetcher,
+  );
+  if (result.status === "unavailable")
+    return {
+      ...statusMetadata(row), background_state: "lookup_unavailable", result_replay_available: false,
+      ...(result.httpStatus === undefined ? {} : { lookup_http_status: result.httpStatus }),
+    };
+  if (result.status === "pending") return statusMetadata(row);
+
+  const outcome = finalizeCarbonInteraction(input, frozen.profile, row.reserved_microusd, result.payload);
+  const { review, ...settlement } = outcome;
+  const digest = review ? await sha256(JSON.stringify(review)) : undefined;
+  const info = {
+    ...settlement,
+    requested_provider: "gemini",
+    bundle_schema_version: input.schema_version,
+    ...(input.result_format ? { output_schema_version: 2 } : {}),
+    requested_reasoning: frozen.profile.reasoning,
+    profile_revision: frozen.revision,
+    ...(digest === undefined ? {} : { result_sha256: digest }),
+  };
+  if (row.state === "unknown" && (outcome.status === "unknown" ||
+      (row.charged_microusd > row.reserved_microusd &&
+        (outcome.estimated_cost_microusd ?? 0) < row.charged_microusd)))
+    return statusMetadata(row);
+  const current = row.state !== "completed"
+    ? await observedBackgroundRow(ledger, row, () =>
+      ledger.finishBackground(row, outcome.status, outcome.estimated_cost_microusd, info))
+    : row;
+  const persisted = statusMetadata(current);
+  if (current.background_deleted_at)
+    return { ...persisted, status: "deleted" };
+  if (current.state === "reserved" || (row.state === "unknown" && current.state === "unknown"))
+    return { ...persisted, ledger_status: "unconfirmed" };
+  if (review && current.state === "completed" && current.background_interaction_id === handle &&
+      !current.background_deleted_at && persisted.result_sha256 === digest
+  ) return { ...persisted, review };
+  return current.state === "completed"
+    ? { ...persisted, result_replay_available: false }
+    : persisted;
+}
+
+export const ReviewAckSchema = z.strictObject({
+  request_id: ReviewInputSchema.shape.request_id,
+  discard_unverified: z.literal(true).optional().describe(
+    "Explicitly delete the Google operation even if its terminal result could not be verified.",
+  ),
+});
+
+export async function handleReviewAck(
+  raw: unknown,
+  principal: string,
+  env: ReviewEnvironment,
+  options: ReviewExecutionOptions = {},
+) {
+  const { request_id, discard_unverified } = ReviewAckSchema.parse(raw);
+  const ledger = new Ledger(env.DB);
+  const row = await ledger.get(principal, request_id);
+  if (!row?.background_params) return { status: "not_found" };
+  if (row.background_deleted_at) return { status: "deleted" };
+  const handle = row.background_interaction_id;
+  const terminal = ["completed", "incomplete", "invalid_output", "refused"].includes(row.state);
+  const verified = terminal &&
+    JSON.parse(row.metadata ?? "{}").operator_previous_state !== "unknown";
+  const discardable = row.state === "unknown" || (terminal && !verified);
+  if (!isCarbonInteractionId(handle) || (!verified && !(discardable && discard_unverified)))
+    return { status: "not_ready" };
+  const deletion = await deleteCarbonInteraction(
+    await loadProviderKey("gemini", env, options), handle, options.fetcher,
+  );
+  if (deletion.status === "unconfirmed") {
+    const current = await ledger.get(principal, request_id);
+    return current?.background_deleted_at
+      ? { status: "deleted" }
+      : {
+          status: "deletion_unconfirmed",
+          ...(deletion.httpStatus === undefined ? {} : { deletion_http_status: deletion.httpStatus }),
+        };
+  }
+  const current = await observedBackgroundRow(ledger, row, () => ledger.markBackgroundDeleted(row));
+  return { status: current.background_deleted_at ? "deleted" : "deletion_unconfirmed" };
 }

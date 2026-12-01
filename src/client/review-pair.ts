@@ -15,6 +15,7 @@ const ReviewPairSchema = z.strictObject({
       request_id: ReviewInputSchema.shape.request_id,
       profile: ReviewInputSchema.shape.profile,
       provider: ReviewInputSchema.shape.provider.unwrap(),
+      gemini_background: ReviewInputSchema.shape.gemini_background,
     })
     .describe(
       "Explicit second reviewer. Rebut copies the first bundle's evidence and computes a supplier-pinned hash.",
@@ -66,7 +67,8 @@ export function registerReviewPair(
       if ((await inputHash(first)) !== first.input_sha256)
         return toolResult({ status: "input_hash_mismatch" }, true);
 
-      const candidate = { ...first, ...second };
+      const { gemini_background: _firstConsent, ...common } = first;
+      const candidate = { ...common, ...second };
       const parsed = ReviewInputSchema.safeParse(candidate);
       if (!parsed.success)
         return toolResult({ status: "invalid_second_bundle" }, true);
