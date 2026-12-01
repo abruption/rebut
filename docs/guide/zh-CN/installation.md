@@ -189,7 +189,7 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 1. 检出源码并执行 `npm ci --ignore-scripts`。将 `wrangler.jsonc` 复制为被忽略的 `wrangler.private.json`，填写自己的账户、Worker 名称和主机设置。
 2. 执行 `npx wrangler d1 create rebut-ledger --config wrangler.private.json` 创建 D1，把 ID 写入私有 `DB` 绑定。
-3. 执行 `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json` 应用现有 `0001`、`0002`。升级保留同一 D1 和请求行。
+3. 部署 Worker 前，执行 `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json` 应用所有待执行的迁移。分页读取配置文件列表需要迁移 `0004`。升级保留同一 D1 和请求行。
 4. 执行 `npx wrangler deploy --config wrangler.private.json` 部署。配置完成前返回 503。
 5. 使用 `npx wrangler secret put NAME --config wrangler.private.json` 的交互输入保存以下秘密，值不要放在参数中。
 
