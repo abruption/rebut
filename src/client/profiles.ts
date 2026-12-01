@@ -1,9 +1,15 @@
 import { z } from "zod";
-import { ProfileSchema, StoredProfileSchema } from "../config.js";
+import { ProfilePreflightSchema, ProfileSchema, StoredProfileSchema } from "../config.js";
 import {
   defaultReviewProfile, GEMINI_PROFILE_HEADER, profileProvider, ProviderSchema,
   type Provider, type Profile,
 } from "../contracts.js";
+import {
+  PROFILE_ID,
+  PROFILE_PAGE_BYTES,
+  PROFILE_PAGE_LIMIT,
+  PROFILE_PAGE_PATH,
+} from "../profile-pagination.js";
 import { validateEndpoint, type RemoteOptions } from "./connection.js";
 
 export interface ProfileRecord {
@@ -13,7 +19,7 @@ export interface ProfileRecord {
   profile?: Profile;
 }
 
-const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
+const Id = z.string().regex(PROFILE_ID);
 const RecordSchema = z
   .strictObject({
     id: Id,
@@ -28,7 +34,21 @@ const ListSchema = z
     ({ profiles }) =>
       new Set(profiles.map((record) => record.id)).size === profiles.length,
   );
+const PageSchema = z.strictObject({
+  profiles: z
+    .array(
+      RecordSchema.refine(
+        (record) => record.profile !== undefined || record.revision > 0,
+      ),
+    )
+    .max(PROFILE_PAGE_LIMIT),
+  generation: z.string().regex(/^[a-f0-9]{64}$/),
+  next_cursor: Id.nullable(),
+});
 const FAILURE = "Profile request failed; no automatic retry was made.";
+const INVALID_LIST = "Invalid profile service response.";
+const LIST_CHANGED =
+  "Profiles changed while reading the list. Run the command again.";
 const SAFE_ERRORS = new Set([
   FAILURE,
   "Budget request failed; no automatic retry was made.",
@@ -38,7 +58,8 @@ const SAFE_ERRORS = new Set([
   "Profile revision conflict; read current profiles before making another change.",
   "Profile authentication or authorization failed.",
   "Profile service unavailable; check migration and service status.",
-  "Invalid profile service response.",
+  INVALID_LIST,
+  LIST_CHANGED,
   "Requested profile is unavailable or disabled.",
   "Model and reasoning must match exactly one enabled profile; select an explicit profile.",
   "Default astra-medium profile is unavailable; select a profile.",
@@ -61,15 +82,22 @@ export function safeProfileError(error: unknown): string | undefined {
     ? error.message
     : undefined;
 }
-const LIMIT = 65_536;
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_PROFILE_PAGES = 256;
+const ROUTE_NOT_FOUND = Symbol();
 
-async function request(
+type RequestOptions = {
+  method?: string;
+  body?: object;
+  allowMissingRoute?: boolean;
+};
+type Send = (path: string, settings?: RequestOptions) => Promise<unknown>;
+
+async function withRequest<T>(
   options: RemoteOptions,
-  path: string,
-  method = "GET",
-  body?: object,
-  isBudget = false,
-): Promise<unknown> {
+  isBudget: boolean,
+  run: (send: Send) => Promise<T>,
+): Promise<T> {
   const failure = isBudget
     ? "Budget request failed; no automatic retry was made."
     : FAILURE;
@@ -83,71 +111,101 @@ async function request(
     ? "Budget service unavailable; check the Worker and ledger migration."
     : "Profile service unavailable; check migration and service status.";
   const endpoint = validateEndpoint(options.endpoint);
-  const url = new URL(path, endpoint.origin);
   const controller = new AbortController();
+  const deadline = performance.now() + REQUEST_TIMEOUT_MS;
+  const checkDeadline = () => {
+    if (controller.signal.aborted || performance.now() >= deadline)
+      throw new Error(failure);
+  };
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      (async () => {
-        const token = await options.loadToken();
-        if (controller.signal.aborted) throw new Error(failure);
-        const response = await fetch(url, {
-          method,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(!isBudget ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
-            ...(body ? { "Content-Type": "application/json" } : {}),
-          },
-          body: body ? JSON.stringify(body) : undefined,
-          redirect: "error",
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          if (response.status === 409) throw new Error(conflict);
-          if (response.status === 401 || response.status === 403)
-            throw new Error(unauthorized);
-          if (response.status === 503) throw new Error(unavailable);
-          throw new Error(failure);
-        }
-        const declared = response.headers.get("content-length");
-        if (declared && (!/^\d+$/.test(declared) || Number(declared) > LIMIT))
-          throw new Error(failure);
-        if (!response.body) throw new Error(failure);
-        reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.byteLength;
-          if (size > LIMIT) throw new Error(failure);
-          chunks.push(chunk.value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.length;
-        }
-        try {
-          return JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-          );
-        } catch {
-          throw new Error(failure);
-        }
-      })(),
       new Promise<never>((_, reject) => {
         timeout = setTimeout(() => {
           controller.abort();
           reject(new Error(failure));
-        }, 15_000);
+        }, REQUEST_TIMEOUT_MS);
       }),
+      (async () => {
+        const token = await options.loadToken();
+        const result = await run(
+          async (path, { method = "GET", body, allowMissingRoute } = {}) => {
+            checkDeadline();
+            const response = await fetch(new URL(path, endpoint.origin), {
+              method,
+              headers: {
+                Authorization: `Bearer ${token}`,
+                ...(!isBudget ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
+                ...(body ? { "Content-Type": "application/json" } : {}),
+              },
+              body: body ? JSON.stringify(body) : undefined,
+              redirect: "error",
+              signal: controller.signal,
+            });
+            checkDeadline();
+            if (!response.ok) {
+              void response.body?.cancel().catch(() => {});
+              if (response.status === 404 && allowMissingRoute)
+                return ROUTE_NOT_FOUND;
+              if (response.status === 409) throw new Error(conflict);
+              if (response.status === 401 || response.status === 403)
+                throw new Error(unauthorized);
+              if (response.status === 503) throw new Error(unavailable);
+              throw new Error(failure);
+            }
+            const declared = response.headers.get("content-length");
+            if (
+              declared !== null &&
+              (!/^\d+$/.test(declared) || Number(declared) > PROFILE_PAGE_BYTES)
+            )
+              throw new Error(failure);
+            if (!response.body) throw new Error(failure);
+            reader = response.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let size = 0;
+            for (;;) {
+              const chunk = await reader.read();
+              checkDeadline();
+              if (chunk.done) break;
+              size += chunk.value.byteLength;
+              if (size > PROFILE_PAGE_BYTES) throw new Error(failure);
+              chunks.push(chunk.value);
+            }
+            const encoding = response.headers.get("content-encoding");
+            if (
+              declared !== null &&
+              (!encoding || encoding === "identity") &&
+              size !== Number(declared)
+            )
+              throw new Error(failure);
+            const bytes = new Uint8Array(size);
+            let offset = 0;
+            for (const chunk of chunks) {
+              bytes.set(chunk, offset);
+              offset += chunk.length;
+            }
+            return JSON.parse(
+              new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+            );
+          },
+        );
+        checkDeadline();
+        return result;
+      })(),
     ]);
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
-    if ([failure, conflict, unauthorized, unavailable].includes(message))
+    if (
+      [
+        failure,
+        conflict,
+        unauthorized,
+        unavailable,
+        INVALID_LIST,
+        LIST_CHANGED,
+      ].includes(message)
+    )
       throw new Error(message);
     throw new Error(failure);
   } finally {
@@ -155,6 +213,16 @@ async function request(
     controller.abort();
     void reader?.cancel().catch(() => {});
   }
+}
+
+function request(
+  options: RemoteOptions,
+  path: string,
+  method = "GET",
+  body?: object,
+  isBudget = false,
+) {
+  return withRequest(options, isBudget, (send) => send(path, { method, body }));
 }
 
 export function workerBudget(options: RemoteOptions, day?: number) {
@@ -172,9 +240,41 @@ export function workerBudget(options: RemoteOptions, day?: number) {
 export async function listProfiles(
   options: RemoteOptions,
 ): Promise<ProfileRecord[]> {
-  const parsed = ListSchema.safeParse(await request(options, "/profiles"));
-  if (!parsed.success) throw new Error("Invalid profile service response.");
-  return parsed.data.profiles;
+  return withRequest(options, false, async (send) => {
+    const profiles: ProfileRecord[] = [];
+    let generation: string | undefined;
+    let cursor = "";
+    for (let pageIndex = 0; pageIndex < MAX_PROFILE_PAGES; pageIndex++) {
+      const params = new URLSearchParams({ limit: String(PROFILE_PAGE_LIMIT) });
+      if (cursor) params.set("after", cursor);
+      const payload = await send(`${PROFILE_PAGE_PATH}?${params}`, {
+        allowMissingRoute: pageIndex === 0,
+      });
+      if (payload === ROUTE_NOT_FOUND) {
+        const legacy = ListSchema.safeParse(await send("/profiles"));
+        if (!legacy.success) throw new Error(INVALID_LIST);
+        return legacy.data.profiles;
+      }
+      const page = PageSchema.safeParse(payload);
+      if (!page.success) throw new Error(INVALID_LIST);
+      const { profiles: entries, next_cursor: next } = page.data;
+      if (generation !== undefined && page.data.generation !== generation)
+        throw new Error(LIST_CHANGED);
+      generation = page.data.generation;
+
+      let last = cursor;
+      for (const entry of entries) {
+        if (entry.id <= last) throw new Error(INVALID_LIST);
+        last = entry.id;
+      }
+      if (next !== null && (next <= cursor || next < last))
+        throw new Error(INVALID_LIST);
+      profiles.push(...entries);
+      if (next === null) return profiles;
+      cursor = next;
+    }
+    throw new Error(FAILURE);
+  });
 }
 
 export function resolveProfile(
@@ -302,24 +402,28 @@ export async function profileCommand(
   };
   const explicit = flags.get("--if-revision");
   let revision = explicit === undefined ? undefined : integer(explicit, true);
-  let currentRecords: ProfileRecord[] | undefined;
-  const records = async () =>
-    (currentRecords ??=
-      "registry" in deps
-        ? await deps.registry.list()
-        : await listProfiles({
-            endpoint: deps.endpoint,
-            loadToken: deps.loadAdminToken,
-          }));
+  const revisionConflict =
+    "Profile revision conflict; read current profiles before making another change.";
+  const currentRecord = async () => {
+    const records = "registry" in deps
+      ? await deps.registry.list()
+      : await listProfiles({
+          endpoint: deps.endpoint,
+          loadToken: deps.loadAdminToken,
+        });
+    return records.find((record) => record.id === id);
+  };
   let profile: Profile | undefined;
   if (command === "set") {
     const explicit = ProviderSchema.optional().safeParse(flags.get("--provider"));
     if (!explicit.success)
       throw new Error("Invalid profile configuration.");
     const explicitProvider = explicit.data;
-    // Validate every supplied field before any credential or metadata request.
-    const base = ProfileSchema.safeParse({
-      ...(explicitProvider && explicitProvider !== "openai"
+    const schema = explicitProvider !== undefined
+      ? ProfileSchema
+      : ProfilePreflightSchema;
+    const base = schema.safeParse({
+      ...(explicitProvider !== undefined && explicitProvider !== "openai"
         ? { provider: explicitProvider }
         : {}),
       model: required("--model"),
@@ -330,49 +434,37 @@ export async function profileCommand(
       priceVersion: required("--price-version"),
     });
     if (!base.success) throw new Error("Invalid profile configuration.");
-    const previous =
-      explicitProvider === undefined
-        ? (await records()).find((record) => record.id === id)
-        : undefined;
-    // A policy-disabled Gemini record keeps its provider so it can be repaired.
-    const previousProvider =
-      previous?.profile &&
-      (previous.enabled || previous.profile.provider === "gemini")
-        ? profileProvider(previous.profile)
-        : undefined;
-    const provider = explicitProvider ?? previousProvider ?? "openai";
-    const parsed = ProfileSchema.safeParse({
-      ...base.data,
-      ...(provider !== "openai" ? { provider } : {}),
-    });
-    if (!parsed.success) throw new Error("Invalid profile configuration.");
-    profile = parsed.data;
+    profile = base.data;
+    if (explicitProvider === undefined) {
+      const previous = await currentRecord();
+      const currentRevision = previous?.revision ?? 0;
+      if (revision !== undefined && revision !== currentRevision)
+        throw new Error(revisionConflict);
+      revision = currentRevision;
+      // A policy-disabled Gemini record keeps its provider so it can be repaired.
+      const provider =
+        previous?.profile &&
+        (previous.enabled || previous.profile.provider === "gemini")
+          ? profileProvider(previous.profile)
+          : "openai";
+      const parsed = ProfileSchema.safeParse({
+        ...profile,
+        ...(provider !== "openai" ? { provider } : {}),
+      });
+      if (!parsed.success) throw new Error("Invalid profile configuration.");
+      profile = parsed.data;
+    }
   }
-  if (
-    currentRecords &&
-    revision !== undefined &&
-    revision !==
-      (currentRecords.find((record) => record.id === id)?.revision ?? 0)
-  )
-    throw new Error(
-      "Profile revision conflict; read current profiles before making another change.",
-    );
+  revision ??= (await currentRecord())?.revision ?? 0;
   if ("registry" in deps) {
-    revision ??=
-      (await records()).find((record) => record.id === id)?.revision ?? 0;
     const result = await (command === "set"
       ? deps.registry.set(id!, profile!, revision)
       : deps.registry.remove(id!, revision));
     if (result.status === "conflict")
-      throw new Error(
-        "Profile revision conflict; read current profiles before making another change.",
-      );
+      throw new Error(revisionConflict);
     return result;
   }
   const options = { endpoint: deps.endpoint, loadToken: deps.loadAdminToken };
-  if (revision === undefined)
-    revision =
-      (await records()).find((record) => record.id === id)?.revision ?? 0;
   const payload = await request(
     options,
     `/admin/profiles/${encodeURIComponent(id!)}`,

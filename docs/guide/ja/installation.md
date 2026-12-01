@@ -189,7 +189,7 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 1. ソースをチェックアウトして `npm ci --ignore-scripts` を実行します。`wrangler.jsonc` を無視対象の `wrangler.private.json` にコピーし、アカウント・Worker 名・ホストを設定します。
 2. `npx wrangler d1 create rebut-ledger --config wrangler.private.json` で D1 を作り、ID を非公開の `DB` バインディングに設定します。
-3. `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json` で既存の `0001`・`0002` を適用します。更新でも同じ D1 とリクエスト行を保持します。
+3. Worker のデプロイ前に `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json` で未適用のマイグレーションをすべて適用します。プロファイル一覧のページ取得には `0004` が必要です。更新でも同じ D1 とリクエスト行を保持します。
 4. `npx wrangler deploy --config wrangler.private.json` でデプロイします。設定前は 503 を返します。
 5. `npx wrangler secret put NAME --config wrangler.private.json` の対話入力で以下を保存します。値を引数に入れないでください。
 
