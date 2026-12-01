@@ -300,7 +300,7 @@ it("lets an operator add bounded local capacity without changing recorded reques
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("setup --client codex --replace");
   }));
-it("configures local spend caps and extended provider profiles through the packaged CLI", async () =>
+it("configures local spend caps through the packaged CLI", async () =>
   fixture(async (dir) => {
     expect(cli(dir, ["set", "daily-budget", "0"]).status).toBe(0);
     expect(cli(dir, ["set", "monthly-budget", "150"]).status).toBe(0);
@@ -317,6 +317,12 @@ it("configures local spend caps and extended provider profiles through the packa
       monthly_limit_microusd: 150_000_000,
       max_concurrent: 1,
     });
+  }));
+
+it("applies local budget environment limits without replacing stored limits", async () =>
+  fixture(async (dir) => {
+    expect(cli(dir, ["set", "daily-budget", "0"]).status).toBe(0);
+    expect(cli(dir, ["set", "monthly-budget", "150"]).status).toBe(0);
     const override = {
       REBUT_LOCAL_BUDGET_LIMITS: JSON.stringify({ monthlyMicrousd: 125_000_000 }),
     };
@@ -331,6 +337,10 @@ it("configures local spend caps and extended provider profiles through the packa
     });
     expect(JSON.parse(cli(dir, ["budget"]).stdout).monthly_limit_microusd)
       .toBe(150_000_000);
+  }));
+
+it("configures extended provider profiles through the packaged CLI", async () =>
+  fixture(async (dir) => {
     const targets = [
       ["local-astra", "openai", "gpt-6.2-astra"],
       ["local-fable", "anthropic", "claude-fable-5-2"],
