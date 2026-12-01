@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type RequestListener } from "node:http";
+import { createServer, request, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -217,23 +217,29 @@ async function wireProxy(
         );
         return;
       }
-      const upstream = new AbortController();
-      res.on("close", () => {
+      const upstream = request(
+        endpoint,
+        { method: "POST", headers: req.headers, agent: false },
+        (response) => {
+          entry.status = response.statusCode;
+          res.writeHead(response.statusCode ?? 502, response.headers);
+          response.pipe(res);
+        },
+      );
+      upstream.on("error", () => {
+        if (res.destroyed) return;
+        if (res.headersSent) res.destroy();
+        else res.writeHead(502).end();
+      });
+      res.once("close", () => {
         if (res.writableEnded) return;
         entry.disconnected = true;
-        upstream.abort();
+        // A TCP FIN can look like a client that has finished sending and is
+        // still waiting for the response. Reset this request's dedicated socket.
+        upstream.socket?.resetAndDestroy();
+        upstream.destroy();
       });
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: req.headers as Record<string, string>,
-        body,
-        signal: upstream.signal,
-      });
-      const bytes = Buffer.from(await response.arrayBuffer());
-      entry.status = response.status;
-      const headers = Object.fromEntries(response.headers);
-      delete headers["transfer-encoding"];
-      res.writeHead(response.status, headers).end(bytes);
+      upstream.end(body);
     } catch {
       if (!res.destroyed) res.writeHead(500).end();
     }
@@ -424,6 +430,23 @@ it.each([
           wire.some(({ method }) => method === "notifications/cancelled"),
         ).toBe(false);
       }
+      if (!actuallyAborted) {
+        for (const id of memberIds) gates.get(id)!.release.resolve();
+      }
+      const state = actuallyAborted ? "unknown" : "completed";
+      const recorded = await Promise.all(
+        memberIds.map(async (id) => {
+          await expect.poll(() => status(id), { timeout: 20_000 }).toMatchObject({ status: state });
+          const row = await status(id);
+          if (actuallyAborted)
+            expect(row).toMatchObject({
+              unknown_reason: "execution_aborted",
+              budget_accounted_microusd: row?.budget_reserved_microusd,
+            });
+          return row;
+        }),
+      );
+      // Check the Worker ledger before the mock socket to identify which hop failed.
       await Promise.all(
         memberIds.map(async (id) => {
           const gate = gates.get(id)!;
@@ -434,7 +457,6 @@ it.each([
               20_000,
             );
           } else {
-            gate.release.resolve();
             await awaitGate(
               gate.finished.promise,
               `provider to complete ${id}`,
@@ -445,19 +467,6 @@ it.each([
       // The other review shares both the stdio process and remote MCP connection.
       unrelated.release.resolve();
       expect(toolPayload(await other)).toMatchObject({ status: "completed" });
-      const state = actuallyAborted ? "unknown" : "completed";
-      const recorded = await Promise.all(
-        memberIds.map(async (id) => {
-          await expect.poll(() => status(id)).toMatchObject({ status: state });
-          const row = await status(id);
-          if (actuallyAborted)
-            expect(row).toMatchObject({
-              unknown_reason: "execution_aborted",
-              budget_accounted_microusd: row?.budget_reserved_microusd,
-            });
-          return row;
-        }),
-      );
       const replay = toolPayload(await reader.callTool(call));
       const metadata = { status: state, result_replay_available: false };
       expect(replay).toMatchObject(
