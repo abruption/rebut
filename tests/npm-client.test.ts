@@ -61,6 +61,13 @@ const result = {
   structuredContent: { status: "completed", marker: [1, true] },
   _meta: { synthetic: "preserved" },
 };
+const remoteResult = {
+  ...result,
+  _meta: {
+    ...result._meta,
+    "io.modelcontextprotocol/serverInfo": { name: "synthetic", version: "1" },
+  },
+};
 const options = {
   endpoint: "https://synthetic.invalid/mcp",
   loadToken: async () => "synthetic-not-a-credential",
@@ -327,7 +334,7 @@ describe("npm stdio bridge", () => {
       const args = { request_id: "keep-this-id", source: "synthetic" };
       expect(
         await client.callTool({ name: "review", arguments: args }),
-      ).toEqual(result);
+      ).toEqual(remoteResult);
       expect(f.calls).toEqual([{ name: "review", args }]);
       // Transport failures are sanitized instead of exposing remote exception messages.
       f.fetcher.mockRejectedValueOnce(
@@ -504,7 +511,7 @@ describe("npm stdio bridge", () => {
       const args = {
         first, others: [{ request_id: "group-b", profile: "claude-medium", provider: "anthropic" }],
       };
-      expect(await client.callTool({ name: "review_many", arguments: args })).toEqual(result);
+      expect(await client.callTool({ name: "review_many", arguments: args })).toEqual(remoteResult);
       expect(fixtureServer.calls).toEqual([{ name: "review_many", args }]);
     } finally {
       await client.close();
@@ -542,7 +549,7 @@ describe("npm stdio bridge", () => {
           name: "review_status",
           arguments: { request_id: "original" },
         }),
-      ).toEqual(result);
+      ).toEqual(remoteResult);
       expect(f.calls).toEqual([
         { name: "review_status", args: { request_id: "original" } },
       ]);

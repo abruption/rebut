@@ -52,7 +52,10 @@ export function validateEndpoint(endpoint: string): URL {
   return url;
 }
 
-export async function connectRemote(options: RemoteOptions): Promise<Client> {
+export async function connectRemote(
+  options: RemoteOptions,
+  negotiation: "auto" | "legacy" = "legacy",
+): Promise<Client> {
   const url = validateEndpoint(options.endpoint);
   // Node fetch otherwise imposes its own 300-second headers/body deadlines,
   // independently of the MCP request timer. Do not alter the global dispatcher.
@@ -84,7 +87,10 @@ export async function connectRemote(options: RemoteOptions): Promise<Client> {
       reconnectionDelayGrowFactor: 1,
     },
   });
-  const client = new Client({ name: "rebut-mcp", version: "0.7.1" });
+  const client = new Client(
+    { name: "rebut-mcp", version: "0.7.1" },
+    { versionNegotiation: { mode: negotiation } },
+  );
   const close = client.close.bind(client);
   let closing: Promise<void> | undefined;
   client.close = () =>
