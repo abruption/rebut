@@ -24,6 +24,8 @@
 
 새 unknown 기록의 `unknown_reason`, `provider_elapsed_ms`, 공급자 ID·`upstream_status`는 가능한 경우에만 있습니다. 원문·예외 문자열은 저장하지 않습니다. HTTP 오류를 받은 뒤 본문 대기에서 timeout이 날 수도 있어 필드를 함께 해석하세요. 경과 시간은 실행·청구 완료 증거가 아니며 과거 누락 필드를 복원하지 않습니다.
 
+Gemini 리뷰 결과와 `review_status`에는 `provider_diagnostics`가 나타날 수 있습니다. 헤더 수신, 비어 있지 않은 첫 본문 데이터, 종료까지의 경과 시간을 밀리초로 표시하며, 각 값은 관측한 경우에만 나타납니다. `response`에는 HTTP 상태, 서버·콘텐츠 유형 분류, Cloudflare Ray 헤더의 존재 여부가 있습니다. 이 분류는 응답 경로를 파악하는 단서입니다. 첫 본문 데이터는 오류 페이지에서 올 수도 있습니다.
+
 SIGINT/SIGTERM은 진행 중 요청을 unknown으로 기록하고 닫으려 시도합니다. SIGKILL·크래시·연결 단절은 reserved를 남길 수 있습니다. 어떤 경우에도 자동 재실행하지 않습니다.
 
 ### Gemini Developer API

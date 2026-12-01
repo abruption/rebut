@@ -272,6 +272,20 @@ export type UnknownReason =
   | "model_mismatch"
   | "usage_invalid"
   | "response_status_unhandled";
+/** Gemini transport metadata. No response header or body value is stored here. */
+export interface GeminiProviderDiagnostics {
+  transport: "generate_content";
+  phase: "before_request" | "awaiting_headers" | "reading_body" | "processing_response";
+  headers_elapsed_ms?: number;
+  first_body_elapsed_ms?: number;
+  end_elapsed_ms: number;
+  response?: {
+    http_status: number;
+    server_family: "cloudflare" | "google" | "other" | "absent";
+    content_type: "json" | "html" | "event_stream" | "other" | "absent";
+    cf_ray_present: boolean;
+  };
+}
 export interface ReviewOutcome {
   requested_provider?: Provider;
   status: "completed" | "refused" | "incomplete" | "invalid_output" | "unknown";
@@ -291,4 +305,5 @@ export interface ReviewOutcome {
   /** Allowlisted metadata only; never include exception strings or response bodies. */
   unknown_reason?: UnknownReason;
   provider_elapsed_ms?: number;
+  provider_diagnostics?: GeminiProviderDiagnostics;
 }

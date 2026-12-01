@@ -29,6 +29,7 @@ import {
   type ExtendedReview,
   type ReviewEvidence,
   type Provider,
+  type GeminiProviderDiagnostics,
 } from "./contracts.js";
 
 export type { Profile, ReviewInput, ReviewOutcome } from "./contracts.js";
@@ -284,6 +285,7 @@ class ResponseReadError extends Error {
 export async function boundedJson(
   response: Response,
   signal: AbortSignal,
+  onFirstBody?: () => void,
 ): Promise<unknown> {
   const maxBytes = 1_000_000;
   const length = response.headers.get("content-length");
@@ -304,6 +306,8 @@ export async function boundedJson(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (total === 0 && value.byteLength > 0 && !signal.aborted)
+        onFirstBody?.();
       total += value.byteLength;
       if (total > maxBytes) throw new ResponseReadError("response_too_large");
       chunks.push(value);
@@ -347,6 +351,29 @@ export function compatibleModel(
   );
 }
 
+function geminiResponseHints(response: Response): NonNullable<GeminiProviderDiagnostics["response"]> {
+  const server = response.headers.get("server")?.trim().toLowerCase();
+  const mediaType = response.headers.get("content-type")
+    ?.split(";", 1)[0]?.trim().toLowerCase();
+  const serverFamily =
+    server === undefined ? "absent"
+      : server === "cloudflare" ? "cloudflare"
+      : server === "esf" || server === "gws" || server === "google frontend" ? "google"
+      : "other";
+  const contentType =
+    mediaType === undefined ? "absent"
+      : mediaType === "application/json" || mediaType === "application/problem+json" ? "json"
+      : mediaType === "text/html" ? "html"
+      : mediaType === "text/event-stream" ? "event_stream"
+      : "other";
+  return {
+    http_status: response.status,
+    server_family: serverFamily,
+    content_type: contentType,
+    cf_ray_present: response.headers.has("cf-ray"),
+  };
+}
+
 export async function runReview(
   input: ReviewInput,
   profile: Profile,
@@ -356,12 +383,21 @@ export async function runReview(
   serializedBody?: string,
 ): Promise<ReviewOutcome> {
   const provider = profileProvider(profile);
+  const diagnostics: GeminiProviderDiagnostics | undefined = provider === "gemini"
+    ? { transport: "generate_content", phase: "before_request", end_elapsed_ms: 0 }
+    : undefined;
+  const diagnosticStart = diagnostics ? performance.now() : 0;
+  const diagnosticElapsed = () => Math.max(0, Math.floor(performance.now() - diagnosticStart));
+  const onFirstBody = diagnostics
+    ? () => { diagnostics.first_body_elapsed_ms = diagnosticElapsed(); }
+    : undefined;
   const base: ReviewOutcome = {
     status: "unknown",
     ...(input.result_format ? { output_schema_version: 2 } : {}),
     ...(provider !== "openai" ? { requested_provider: provider } : {}),
     requested_model: profile.model,
     price_version: profile.priceVersion,
+    ...(diagnostics ? { provider_diagnostics: diagnostics } : {}),
   };
   const controller = new AbortController();
   const started = Date.now();
@@ -402,6 +438,7 @@ export async function runReview(
       cancellation,
       (async () => {
         requestStarted = true;
+        if (diagnostics) diagnostics.phase = "awaiting_headers";
         const res = await fetcher(
           provider === "gemini"
             ? geminiModelUrl(profile.model) + ":generateContent"
@@ -438,12 +475,17 @@ export async function runReview(
           return undefined;
         }
         receivedHeaders = true;
+        if (diagnostics) {
+          diagnostics.phase = "reading_body";
+          diagnostics.headers_elapsed_ms = diagnosticElapsed();
+          diagnostics.response = geminiResponseHints(res);
+        }
         base.api_request_id = api_request_id;
         if (!res.ok) base.upstream_status = res.status;
         if (!res.ok) {
           let upstream_error_code: string | undefined;
           try {
-            const payload = await boundedJson(res, controller.signal);
+            const payload = await boundedJson(res, controller.signal, onFirstBody);
             if (isRecord(payload) && isRecord(payload.error))
               upstream_error_code =
                 provider === "anthropic"
@@ -463,7 +505,7 @@ export async function runReview(
         }
         return {
           api_request_id,
-          payload: await boundedJson(res, controller.signal),
+          payload: await boundedJson(res, controller.signal, onFirstBody),
         };
       })(),
       new Promise<undefined>((resolve) => {
@@ -475,6 +517,7 @@ export async function runReview(
     ]);
     if (!received)
       return unknown(interrupted ? "execution_aborted" : "provider_timeout");
+    if (diagnostics) diagnostics.phase = "processing_response";
     base.api_request_id = received.api_request_id;
     if ("upstream_status" in received) {
       base.upstream_status = received.upstream_status;
@@ -616,6 +659,7 @@ export async function runReview(
                 : "provider_transport_error",
     );
   } finally {
+    if (diagnostics) diagnostics.end_elapsed_ms = diagnosticElapsed();
     if (onAbort) parentSignal?.removeEventListener("abort", onAbort);
     if (timeout !== undefined) clearTimeout(timeout);
   }
