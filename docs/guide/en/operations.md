@@ -24,7 +24,7 @@ New unknown records may include `unknown_reason`, `provider_elapsed_ms`, provide
 
 Gemini review outcomes and `review_status` can include `provider_diagnostics`. Header, first nonempty body, and end timings are elapsed milliseconds, and each milestone appears when observed. `response` contains the HTTP status, server and media type categories, and whether a Cloudflare Ray header was present. Treat those categories as hints about the response path. The first body bytes may come from an error page.
 
-Gemini 4 Carbon uses Google's streaming endpoint. When Rebut receives a Gemini event, `first_event_elapsed_ms` records when the first one arrived. A completed review still requires a finished stream, validated usage, and a valid review result.
+Standard Gemini 4 Carbon reviews use Google's streaming endpoint. When Rebut receives a Gemini event, `first_event_elapsed_ms` records when the first one arrived. A completed review still requires a finished stream, validated usage, and a valid review result.
 
 SIGINT/SIGTERM attempt to record unknown and close. SIGKILL, crashes, and network loss can leave reserved rows. No path automatically replays the call.
 
@@ -32,6 +32,15 @@ SIGINT/SIGTERM attempt to record unknown and close. SIGKILL, crashes, and networ
 
 - **Gemini is missing from the profile list.** Check `rebut --version` and which backend you are connected to. In Worker mode, both the CLI and Worker need version 0.7.0 or later. Run `rebut profile list` to confirm that the Gemini profile exists and is enabled. [Gemini setup](configuration.md#gemini-developer-api)
 - **Rebut records `400 FAILED_PRECONDITION`.** Run `rebut status REQUEST_ID` and check `upstream_status` and `upstream_error_code`. Check the Google project’s billing status and the region from which the backend reaches Google. If a region restriction affects your Worker, you can adjust its placement to run near a supported region. Rebut keeps the error code in the request record. While an outcome is `unknown`, query the original request ID. [Google billing status](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini availability](https://aistudio.google.com/docs/available-regions) · [Worker placement](https://developers.cloudflare.com/workers/configuration/placement/)
+
+### Carbon background reviews
+
+Apply `0005_carbon_interactions.sql` to Worker D1 and set `REBUT_CARBON_BACKGROUND` to `true` to admit new background reviews. Turning off admission still allows retrieval and acknowledgement of existing requests. This mode requires a Worker.
+
+1. Collect with `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...`. For a preset, pass `--gemini-background PROFILE_ID` for the included Carbon member. The input hash includes the frozen bundle’s `gemini_background: true` flag. The flag gives consent for Google to store that review’s input and result. In a group, consent applies only to the selected member. [Google background retention policy](https://aistudio.google.com/docs/background-execution#data-retention)
+2. Submit once with `review` or `review_many`. A submitted background review appears as `reserved` with `background_state: submitted`. `review_status` reads D1 metadata. If submission is uncertain and the Google ID was lost, check `review_status` with the original request ID and do not submit again.
+3. Call `review_resume` with the original flat Carbon bundle and request ID, including the input hash. For a group, use the exact Carbon member’s provider-pinned bundle. You can keep an individually collected copy with the same ID and hash. If the review is pending or lookup is temporarily unavailable, call `review_resume` again with the same bundle. This only checks the existing Google interaction.
+4. After retrieving and saving the final result, call `review_ack` with `request_id` when you want to delete the stored Google interaction. D1 retains request metadata. If your Codex configuration uses `enabled_tools`, include `review_resume` and `review_ack`. To discard the Google copy of an unverified `unknown` result, explicitly pass `discard_unverified: true`.
 
 ## Upgrades and key rotation
 

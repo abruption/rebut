@@ -5,6 +5,7 @@ const ReviewerSchema = z.strictObject({
   request_id: ReviewInputSchema.shape.request_id,
   profile: ReviewInputSchema.shape.profile,
   provider: ReviewInputSchema.shape.provider.unwrap(),
+  gemini_background: ReviewInputSchema.shape.gemini_background,
 });
 export const ReviewManySchema = z.strictObject({
   first: ReviewInputSchema.describe(
@@ -35,8 +36,9 @@ export async function expandReviewMany({ first, others }: ReviewMany) {
   if ((await inputHash(first)) !== first.input_sha256)
     return { status: "input_hash_mismatch" as const };
   const inputs: ReviewInput[] = [first];
+  const { gemini_background: _firstConsent, ...common } = first;
   for (const reviewer of others) {
-    const next = ReviewInputSchema.safeParse({ ...first, ...reviewer });
+    const next = ReviewInputSchema.safeParse({ ...common, ...reviewer });
     if (!next.success) return { status: "invalid_review_group" as const };
     inputs.push({ ...next.data, input_sha256: await inputHash(next.data) });
   }

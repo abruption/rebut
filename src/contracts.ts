@@ -40,6 +40,9 @@ export const ReviewInputSchema = z
       ),
     request_id: SafeId.max(80),
     profile: SafeId.max(64),
+    gemini_background: z.literal(true).optional().describe(
+      "Explicit consent to Google server-side storage for this Carbon review. Requests that omit it use the existing execution path.",
+    ),
     input_sha256: z.string().regex(/^[a-f0-9]{64}$/),
     task_kind: z.enum(["code", "design", "text"]),
     requirements: z.string().max(16_000),
@@ -58,6 +61,12 @@ export const ReviewInputSchema = z
     ),
   })
   .superRefine((value, ctx) => {
+    if (value.gemini_background && (value.schema_version !== 2 || value.provider !== "gemini"))
+      ctx.addIssue({
+        code: "custom",
+        path: ["gemini_background"],
+        message: "Background execution requires a supplier-pinned Gemini bundle.",
+      });
     if (value.result_format) {
       const ids = value.result_format.criterion_ids;
       const labels = value.requirements.split(/\r?\n/).flatMap((line) => {
@@ -129,12 +138,14 @@ export async function inputHash(
     | "files"
     | "diff"
     | "result_format"
+    | "gemini_background"
   > & { provider?: Provider },
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
     JSON.stringify({
       schema_version: input.schema_version,
       ...(input.schema_version === 2 ? { provider: inputProvider(input) } : {}),
+      ...(input.gemini_background ? { gemini_background: true } : {}),
       task_kind: input.task_kind,
       requirements: input.requirements,
       files: input.files.map(({ path, start_line, content }) => ({
@@ -265,6 +276,7 @@ export type UnknownReason =
   | "provider_transport_error"
   | "provider_response_read_error"
   | "provider_stream_error"
+  | "background_submission_unconfirmed"
   | "provider_http_error"
   | "response_too_large"
   | "response_body_missing"

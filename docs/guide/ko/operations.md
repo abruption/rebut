@@ -26,7 +26,7 @@
 
 Gemini 리뷰 결과와 `review_status`에는 `provider_diagnostics`가 나타날 수 있습니다. 헤더 수신, 비어 있지 않은 첫 본문 데이터, 종료까지의 경과 시간을 밀리초로 표시하며, 각 값은 관측한 경우에만 나타납니다. `response`에는 HTTP 상태, 서버·콘텐츠 유형 분류, Cloudflare Ray 헤더의 존재 여부가 있습니다. 이 분류는 응답 경로를 파악하는 단서입니다. 첫 본문 데이터는 오류 페이지에서 올 수도 있습니다.
 
-Gemini 4 Carbon은 Google의 스트리밍 API를 사용합니다. 첫 Gemini 이벤트를 받은 시점은 `first_event_elapsed_ms`에 표시됩니다. 스트림이 끝나고 사용량과 리뷰 결과가 검증되면 완료로 처리합니다.
+일반 Gemini 4 Carbon 리뷰는 Google의 스트리밍 API를 사용합니다. 첫 Gemini 이벤트를 받은 시점은 `first_event_elapsed_ms`에 표시됩니다. 스트림이 끝나고 사용량과 리뷰 결과가 검증되면 완료로 처리합니다.
 
 SIGINT/SIGTERM은 진행 중 요청을 unknown으로 기록하고 닫으려 시도합니다. SIGKILL·크래시·연결 단절은 reserved를 남길 수 있습니다. 어떤 경우에도 자동 재실행하지 않습니다.
 
@@ -34,6 +34,15 @@ SIGINT/SIGTERM은 진행 중 요청을 unknown으로 기록하고 닫으려 시�
 
 - **Gemini가 프로필 목록에 없을 때** `rebut --version`과 연결한 백엔드를 확인하세요. Worker 모드에서는 CLI와 Worker가 모두 0.7.0 이상이어야 합니다. `rebut profile list`로 Gemini 프로필의 등록 및 활성 상태를 확인하세요. [Gemini 설정](configuration.md#gemini-developer-api)
 - **`400 FAILED_PRECONDITION`이 발생했을 때** `rebut status REQUEST_ID`에서 `upstream_status`와 `upstream_error_code`를 확인하세요. Google 프로젝트의 결제 상태와 백엔드가 Google에 접속하는 실행 지역을 확인하세요. Worker에 지역 제한이 적용됐다면 지원 지역 인근으로 배치를 조정할 수 있습니다. Rebut 요청 기록에는 공급자 오류 코드가 남습니다. `unknown` 상태에서는 원래 요청 ID를 사용해 조회하세요. [Google 결제 상태](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini 지원 지역](https://aistudio.google.com/docs/available-regions) · [Worker 배치 설정](https://developers.cloudflare.com/workers/configuration/placement/)
+
+### Carbon 백그라운드 리뷰
+
+Worker D1에 `0005_carbon_interactions.sql`을 적용하고 `REBUT_CARBON_BACKGROUND`를 `true`로 설정하면 새 백그라운드 리뷰를 접수합니다. 신규 접수를 끈 뒤에도 기존 요청을 재개하고 수신을 확인할 수 있습니다. 이 모드는 Worker 전용입니다.
+
+1. `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...`으로 번들을 수집합니다. 프리셋을 쓰는 경우 `--gemini-background PROFILE_ID`에 포함된 Carbon 프로필을 지정합니다. 동결 번들의 입력 해시에 포함되는 `gemini_background: true`는 Google이 해당 리뷰의 입력과 결과를 저장하는 데 동의한다는 뜻입니다. 그룹에서는 지정한 멤버에게만 동의가 적용됩니다. [Google 백그라운드 보존 정책](https://aistudio.google.com/docs/background-execution#data-retention)
+2. `review` 또는 `review_many`로 한 번만 제출합니다. 접수된 백그라운드 리뷰는 `reserved`와 `background_state: submitted`로 표시됩니다. `review_status`는 D1 메타데이터를 조회합니다. 제출 여부가 불명확하고 Google ID를 잃었다면 원래 요청 ID로 `review_status`를 확인하고 다시 제출하지 마세요.
+3. `review_resume`에 원래 요청 ID와 입력 해시가 포함된 Carbon 단건 동결 번들을 전달합니다. 그룹으로 제출했다면 해당 Carbon 멤버의 공급자가 고정된 번들을 그대로 사용하세요. 같은 ID와 해시의 번들을 개별 수집해 보관할 수 있습니다. 아직 진행 중이거나 조회가 일시적으로 실패하면 같은 번들로 `review_resume`을 다시 호출하세요. 이 호출은 기존 Google 상호작용을 조회합니다.
+4. 최종 결과를 확인하고 보관한 뒤 Google에 저장된 상호작용을 지우려면 `review_ack`에 `request_id`를 전달합니다. D1에는 요청 메타데이터가 남습니다. Codex에서 `enabled_tools`를 사용한다면 `review_resume`과 `review_ack`를 목록에 추가하세요. 결과를 확인할 수 없는 `unknown` 요청의 Google 저장본을 지우려면 `discard_unverified: true`를 함께 지정하세요.
 
 ## 업그레이드·키 교체
 

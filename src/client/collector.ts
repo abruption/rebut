@@ -89,6 +89,7 @@ export async function collect(
   profile = "astra-medium",
   provider: Provider = "openai",
   resultFormat?: ReviewResultFormat,
+  geminiBackground = false,
 ): Promise<ReviewInput> {
   if (files.length === 0 || files.length > 40 || requirements.length > 16000)
     throw new Error("Collection exceeds input limits");
@@ -98,6 +99,7 @@ export async function collect(
   const material = {
     schema_version: 2 as const,
     provider,
+    ...(geminiBackground ? { gemini_background: true as const } : {}),
     task_kind: "code" as const,
     requirements: redact(requirements),
     files: await Promise.all(

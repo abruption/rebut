@@ -100,7 +100,7 @@ rebut doctor [--connect] [--provider] [--client codex|claude]         Check sele
 rebut status --pending           Reserved/unknown metadata for the selected backend
 rebut status REQUEST_ID          Free metadata query
 rebut review [--strict-exit]     Explicit paid review from JSON on stdin; strict mode requires a completed review body for exit 0
-rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID | --preset NAME] [--client codex|claude] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
+rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID | --preset NAME] [--gemini-background PROFILE_ID] [--client codex|claude] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
 rebut help [COMMAND [SUBCOMMAND]]
 rebut --version
 
@@ -634,6 +634,7 @@ export async function runCli(args: string[]): Promise<void> {
         requirements: { type: "string" },
         profile: { type: "string" },
         preset: { type: "string" },
+        "gemini-background": { type: "string" },
         client: { type: "string" },
         "output-schema": { type: "string" },
         "criterion-id": { type: "string", multiple: true },
@@ -651,6 +652,9 @@ export async function runCli(args: string[]): Promise<void> {
       );
     const outputVersion = p.values["output-schema"];
     const criterionIds = p.values["criterion-id"];
+    const backgroundProfile = p.values["gemini-background"];
+    if (backgroundProfile !== undefined && mode !== "worker")
+      throw new CliError("Google background storage is available only on an opted-in Worker.");
     if (
       outputVersion !== undefined &&
       outputVersion !== "1" &&
@@ -680,6 +684,7 @@ export async function runCli(args: string[]): Promise<void> {
         chosen.id,
         chosen.provider,
         resultFormat?.data,
+        chosen.id === backgroundProfile,
       );
     const presetName = p.values.preset;
     if (presetName !== undefined) {
@@ -698,11 +703,17 @@ export async function runCli(args: string[]): Promise<void> {
         const selected = records.find((record) => record.id === id)!;
         return { profile: id, provider: profileProvider(selected.profile!) };
       });
+      if (backgroundProfile !== undefined &&
+          !records.some((record) => record.id === backgroundProfile &&
+            preset.profiles.includes(record.id) && record.profile?.provider === "gemini" &&
+            record.profile.model === "gemini-4-carbon"))
+        throw new CliError("Select an included Gemini 4 Carbon profile for --gemini-background.");
       output({
         first: await collectInput(requestId, { id: first!.profile, provider: first!.provider }),
         others: others.map((reviewer, index) => ({
           ...reviewer,
           request_id: requestId + "." + (index + 2),
+          ...(reviewer.profile === backgroundProfile ? { gemini_background: true } : {}),
         })),
       });
       return;
@@ -720,6 +731,9 @@ export async function runCli(args: string[]): Promise<void> {
       p.values.profile as string | undefined,
       client,
     );
+    if (backgroundProfile !== undefined && (chosen.id !== backgroundProfile ||
+        chosen.provider !== "gemini" || chosen.model !== "gemini-4-carbon"))
+      throw new CliError("Select the same Gemini 4 Carbon profile for --gemini-background.");
     output(await collectInput(requestId, chosen));
     return;
   }

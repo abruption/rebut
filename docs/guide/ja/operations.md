@@ -24,7 +24,7 @@
 
 Gemini のレビュー結果と `review_status` には `provider_diagnostics` が含まれる場合があります。ヘッダー受信、空でない本文データの初回受信、終了までの経過時間をミリ秒で示します。各値は観測できた場合に表示します。`response` には HTTP ステータス、サーバーとメディア型の分類、Cloudflare Ray ヘッダーの有無が含まれます。分類は応答経路を調べる手がかりです。最初の本文データはエラーページの一部である場合があります。
 
-Gemini 4 Carbon は Google のストリーミング API を使用します。`first_event_elapsed_ms` は、最初の Gemini イベントを受信するまでの時間です。ストリームが終了し、使用量とレビュー結果を検証できた時点で完了となります。
+通常の Gemini 4 Carbon レビューは Google のストリーミング API を使用します。`first_event_elapsed_ms` は、最初の Gemini イベントを受信するまでの時間です。ストリームが終了し、使用量とレビュー結果を検証できた時点で完了となります。
 
 SIGINT/SIGTERM は unknown 記録と終了を試みます。SIGKILL・クラッシュ・切断は reserved を残す場合があります。自動再実行はありません。
 
@@ -32,6 +32,15 @@ SIGINT/SIGTERM は unknown 記録と終了を試みます。SIGKILL・クラッ�
 
 - **プロファイル一覧に Gemini が表示されない場合** `rebut --version` と接続先のバックエンドを確認してください。Worker モードでは CLI と Worker の両方が 0.7.0 以降である必要があります。`rebut profile list` で Gemini プロファイルの登録と有効状態を確認します。[Gemini の設定](configuration.md#gemini-developer-api)
 - **`400 FAILED_PRECONDITION` が発生した場合** `rebut status REQUEST_ID` で `upstream_status` と `upstream_error_code` を確認してください。Google プロジェクトの課金状況と、バックエンドが Google に接続する実行地域を確認します。Worker が地域制限を受けている場合は、対応地域に近い場所で実行するよう配置を調整できます。Rebut はエラーコードをリクエスト記録に保持します。結果が `unknown` の場合は元のリクエスト ID で状態を確認してください。[Google の請求状態](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini の対応地域](https://aistudio.google.com/docs/available-regions) · [Worker の配置](https://developers.cloudflare.com/workers/configuration/placement/)
+
+### Carbon のバックグラウンドレビュー
+
+Worker の D1 に `0005_carbon_interactions.sql` を適用し、`REBUT_CARBON_BACKGROUND` を `true` に設定すると、新規のバックグラウンドレビューを受け付けます。新規受付を停止した後も、既存リクエストの再開と受領確認ができます。このモードは Worker 専用です。
+
+1. `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...` でバンドルを収集します。プリセットでは `--gemini-background PROFILE_ID` で対象の Carbon プロファイルを指定します。固定済みバンドルの入力ハッシュに含まれる `gemini_background: true` は、そのレビューの入力と結果を Google が保存することへの同意を示します。グループ内では指定したメンバーにのみ適用されます。[Google のバックグラウンドデータ保持ポリシー](https://aistudio.google.com/docs/background-execution#data-retention)
+2. `review` または `review_many` で一度だけ送信します。受け付けたバックグラウンドレビューは `reserved` と `background_state: submitted` で表示されます。`review_status` は D1 のメタデータを読み取ります。送信結果が不明で Google ID を失った場合は、元のリクエスト ID で `review_status` を確認し、再送信しないでください。
+3. 元のリクエスト ID と入力ハッシュを含む Carbon の単件用バンドルを `review_resume` に渡します。グループで送信した場合は、対象の Carbon メンバーのプロバイダーを固定した元のバンドルを使用します。同じ ID とハッシュで個別に収集したバンドルを保存しておけます。処理中、または一時的に取得できない場合は、同じバンドルで再度 `review_resume` を呼び出します。この呼び出しは既存の Google インタラクションを照会します。
+4. 最終結果を取得して保存した後、Google に保存されたインタラクションを削除するには、`request_id` を `review_ack` に渡します。D1 にはリクエストのメタデータが残ります。Codex で `enabled_tools` を設定している場合は、`review_resume` と `review_ack` を追加してください。 検証できない `unknown` の Google 保存データを削除する場合は、`discard_unverified: true` を明示してください。
 
 ## 更新とキー交換
 

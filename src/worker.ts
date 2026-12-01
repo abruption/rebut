@@ -1,6 +1,9 @@
 import {
   handleReview,
   handleReviewMany,
+  handleReviewResume,
+  handleReviewAck,
+  ReviewAckSchema,
   pendingMetadata,
   statusMetadata,
   sha256,
@@ -189,7 +192,9 @@ export default {
       )
         return new Response("Invalid request", { status: 400 });
       const runReviewTool = async (
-        handler: typeof handleReview | typeof handleReviewMany,
+        handler: (input: unknown, principal: string, env: Env, options: {
+          signal: AbortSignal;
+        }) => Promise<object>,
         input: unknown,
         mcpSignal: AbortSignal,
       ) => {
@@ -271,6 +276,53 @@ export default {
               return toolResult(
                 row ? statusMetadata(row) : { status: "not_found" },
               );
+            },
+          );
+          server.registerTool(
+            "review_resume",
+            {
+              description:
+                "Get an existing Carbon background review with its original frozen bundle and request ID. This checks Google's existing operation and can settle usage, but never starts a new review.",
+              inputSchema: ReviewInputSchema,
+            },
+            async (input, extra) => {
+              try {
+                return await runReviewTool(handleReviewResume, input, extra.mcpReq.signal);
+              } catch (error) {
+                return {
+                  isError: true,
+                  ...toolResult({
+                    status: error instanceof ProviderKeyUnavailable
+                      ? "provider_key_unavailable" : "lookup_unconfirmed",
+                  }),
+                };
+              }
+            },
+          );
+          server.registerTool(
+            "review_ack",
+            {
+              description:
+                "Explicitly acknowledge a terminal Carbon background review after receiving it, or discard an unverified result with explicit consent. Deletes Google-stored data for this authenticated request ID.",
+              inputSchema: ReviewAckSchema,
+              annotations: { destructiveHint: true },
+            },
+            async (input, extra) => {
+              try {
+                return await runReviewTool(
+                  handleReviewAck,
+                  input,
+                  extra.mcpReq.signal,
+                );
+              } catch (error) {
+                return {
+                  isError: true,
+                  ...toolResult({
+                    status: error instanceof ProviderKeyUnavailable
+                      ? "provider_key_unavailable" : "deletion_unconfirmed",
+                  }),
+                };
+              }
             },
           );
           server.registerTool(

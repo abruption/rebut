@@ -19,6 +19,7 @@ export interface Reservation {
   profile: string;
   amount: number;
   metadata?: Record<string, unknown>;
+  backgroundParams?: string;
 }
 export interface LedgerRow {
   principal: string;
@@ -31,6 +32,9 @@ export interface LedgerRow {
   reserved_microusd: number;
   charged_microusd: number;
   metadata: string | null;
+  background_params?: string | null;
+  background_interaction_id?: string | null;
+  background_deleted_at?: string | null;
 }
 export function monthlyCycleInsert(day: number, now: Date) {
   const t = monthlyTransition(now, day);
@@ -66,6 +70,16 @@ export class Ledger {
       .all<LedgerRow & { created_at: string }>();
     if (!result.success) throw Error("LOCAL_STORAGE_UNAVAILABLE");
     return result.results;
+  }
+  async backgroundReady() {
+    const result = await this.db.prepare(
+      `SELECT
+       (SELECT COUNT(*) FROM pragma_table_info('requests')
+        WHERE name IN ('background_params','background_interaction_id','background_deleted_at')) AS count,
+       EXISTS (SELECT 1 FROM pragma_index_list('requests')
+        WHERE name='requests_background_interaction' AND "unique"=1) AS has_unique_index`,
+    ).first<{ count: number; has_unique_index: number }>();
+    return result?.count === 3 && result.has_unique_index === 1;
   }
   async monthlyCycle(): Promise<MonthlyCycle | null> {
     // Unmigrated Workers keep the calendar-month path until an operator enables a cycle.
@@ -165,6 +179,9 @@ export class Ledger {
     const total = requests.reduce((sum, request) => sum + request.amount, 0);
     const cycleColumn = cycle ? ",monthly_cycle_day" : "";
     const cycleValue = cycle ? ",?" : "";
+    const hasBackground = requests.some(({ backgroundParams }) => backgroundParams !== undefined);
+    const backgroundColumn = hasBackground ? ",background_params" : "";
+    const backgroundPlaceholder = hasBackground ? ",?" : "";
     let scheduleChanged = false;
     let inserted: LedgerRow[] = [];
     try {
@@ -172,11 +189,11 @@ export class Ledger {
       // cannot admit one member or make the group exceed deployment-wide caps.
       const insert = await this.db
         .prepare(
-          `WITH incoming(id, fingerprint, hash, profile, amount, metadata) AS
-              (VALUES ${requests.map(() => "(?,?,?,?,?,?)").join(",")})
+          `WITH incoming(id, fingerprint, hash, profile, amount, metadata${backgroundColumn}) AS
+              (VALUES ${requests.map(() => `(?,?,?,?,?,?${backgroundPlaceholder})`).join(",")})
             INSERT INTO requests
-              (principal,request_id,fingerprint,input_sha256,profile,claim,created_at,day,month,state,reserved_microusd,charged_microusd,metadata${cycleColumn})
-            SELECT ?,id,fingerprint,hash,profile,?,?,?,?, 'reserved',amount,amount,metadata${cycleValue}
+              (principal,request_id,fingerprint,input_sha256,profile,claim,created_at,day,month,state,reserved_microusd,charged_microusd,metadata${cycleColumn}${backgroundColumn})
+            SELECT ?,id,fingerprint,hash,profile,?,?,?,?, 'reserved',amount,amount,metadata${cycleValue}${backgroundColumn}
             FROM incoming
             WHERE NOT EXISTS (SELECT 1 FROM requests WHERE principal=? AND request_id IN (SELECT id FROM incoming))
             AND (SELECT MAX(amount) FROM incoming) <= ?
@@ -194,6 +211,7 @@ export class Ledger {
             request.profile,
             request.amount,
             request.metadata ? JSON.stringify(request.metadata) : null,
+            ...(hasBackground ? [request.backgroundParams ?? null] : []),
           ]),
           principal,
           claim,
@@ -319,5 +337,43 @@ export class Ledger {
         claim,
       )
       .run();
+  }
+
+  async attachBackgroundInteraction(row: LedgerRow, interaction: string) {
+    return this.db.prepare(
+      `UPDATE requests SET background_interaction_id=?
+       WHERE principal=? AND request_id=? AND claim=? AND state='reserved'
+         AND background_params IS NOT NULL AND background_interaction_id IS NULL
+       RETURNING *`,
+    ).bind(interaction, row.principal, row.request_id, row.claim).first<LedgerRow>();
+  }
+
+  async finishBackground(row: LedgerRow, state: string, cost: number | undefined, info: object) {
+    return this.db.prepare(
+      `UPDATE requests SET state=?, charged_microusd=CASE WHEN ?='unknown'
+       THEN MAX(reserved_microusd,charged_microusd,COALESCE(?,0))
+       ELSE COALESCE(?,reserved_microusd) END,
+       metadata=?
+       WHERE principal=? AND request_id=? AND claim=? AND state=? AND state IN ('reserved','unknown')
+         AND background_params IS NOT NULL AND background_interaction_id IS ?
+         AND background_deleted_at IS NULL AND charged_microusd=?
+       RETURNING *`,
+    ).bind(
+      state, state, cost ?? null, cost ?? null, JSON.stringify(info),
+      row.principal, row.request_id, row.claim, row.state, row.background_interaction_id ?? null,
+      row.charged_microusd,
+    ).first<LedgerRow>();
+  }
+
+  async markBackgroundDeleted(row: LedgerRow) {
+    return this.db.prepare(
+      `UPDATE requests SET background_deleted_at=?
+       WHERE principal=? AND request_id=? AND claim=?
+         AND background_interaction_id=? AND background_deleted_at IS NULL
+       RETURNING *`,
+    ).bind(
+      new Date().toISOString(), row.principal, row.request_id, row.claim,
+      row.background_interaction_id!,
+    ).first<LedgerRow>();
   }
 }

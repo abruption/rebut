@@ -311,6 +311,8 @@ it("lists real MCP tools and runs synthetic review exactly once", async () => {
     "review",
     "review_many",
     "review_status",
+    "review_resume",
+    "review_ack",
     "review_pending",
   ]);
   const input = {

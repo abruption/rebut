@@ -24,7 +24,7 @@
 
 Gemini 审查结果和 `review_status` 可能包含 `provider_diagnostics`。收到响应头、收到首段非空正文和请求结束的耗时以毫秒表示，仅记录观察到的节点。`response` 包含 HTTP 状态码、服务器和媒体类型分类，以及是否存在 Cloudflare Ray 响应头。分类可作为判断响应路径的线索。首段正文也可能来自错误页面。
 
-Gemini 4 Carbon 使用 Google 的流式 API。`first_event_elapsed_ms` 记录收到首个 Gemini 事件的耗时。流结束且用量与审查结果通过验证后，Rebut 才会将请求标记为完成。
+常规 Gemini 4 Carbon 审查使用 Google 的流式 API。`first_event_elapsed_ms` 记录收到首个 Gemini 事件的耗时。流结束且用量与审查结果通过验证后，Rebut 才会将请求标记为完成。
 
 SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能留下 reserved。任何路径都不自动重放。
 
@@ -32,6 +32,15 @@ SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能�
 
 - **Gemini 未出现在配置档列表中。** 先检查 `rebut --version` 和所连接的后端。Worker 模式要求 CLI 和 Worker 均为 0.7.0 或更高版本。用 `rebut profile list` 确认 Gemini 配置档已创建且已启用。[Gemini 设置](configuration.md#gemini-developer-api)
 - **出现 `400 FAILED_PRECONDITION` 时** 运行 `rebut status REQUEST_ID` 查看 `upstream_status` 和 `upstream_error_code`。请检查 Google 项目的结算状态，以及后端访问 Google 时的运行地区。如果 Worker 受到地区限制，可以调整运行位置，使其靠近受支持地区。Rebut 在请求记录中保留错误代码。结果为 `unknown` 时，请使用原请求 ID 查询状态。[Google 结算状态](https://aistudio.google.com/docs/billing#verify-billing) · [Gemini 支持地区](https://aistudio.google.com/docs/available-regions) · [Worker 部署位置](https://developers.cloudflare.com/workers/configuration/placement/)
+
+### Carbon 后台审查
+
+在 Worker 的 D1 中应用 `0005_carbon_interactions.sql`，并将 `REBUT_CARBON_BACKGROUND` 设为 `true`，即可接收新的后台审查。关闭新请求接收后，仍可恢复和确认已有请求。此模式仅适用于 Worker。
+
+1. 使用 `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...` 收集材料包。使用预设时，通过 `--gemini-background PROFILE_ID` 指定其中的 Carbon 配置档。冻结材料包中的 `gemini_background: true` 会纳入输入哈希，表示同意 Google 保存该次审查的输入和结果。组内只有指定成员适用此同意。[Google 后台数据保留政策](https://aistudio.google.com/docs/background-execution#data-retention)
+2. 通过 `review` 或 `review_many` 提交一次。已接收的后台审查显示为 `reserved`，并带有 `background_state: submitted`。`review_status` 读取 D1 元数据。如果提交情况不明且 Google ID 丢失，请使用原请求 ID 调用 `review_status`，勿再次提交。
+3. 将包含原请求 ID 和输入哈希的 Carbon 单次审查冻结材料包传给 `review_resume`。如果通过组提交，请使用该 Carbon 成员原始的、已固定供应商的材料包。可以单独收集并保留 ID 和哈希相同的副本。审查仍在进行或暂时无法查询时，可用同一材料包再次调用 `review_resume`。此调用只查询已有的 Google 交互记录。
+4. 取得并保存最终结果后，如需删除 Google 保存的交互记录，请向 `review_ack` 传入 `request_id`。D1 会保留请求元数据。如果 Codex 配置使用 `enabled_tools`，请添加 `review_resume` 和 `review_ack`。 要删除无法验证的 `unknown` 结果在 Google 上的副本，请显式传入 `discard_unverified: true`。
 
 ## 升级与密钥轮换
 
