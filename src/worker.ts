@@ -202,7 +202,7 @@ export default {
       };
       const handler = createMcpHandler(
         () => {
-          const server = new McpServer({ name: "rebut", version: "0.7.2" });
+          const server = new McpServer({ name: "rebut", version: "0.7.3" });
           server.registerTool(
             "review",
             {
