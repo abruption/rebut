@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProfileSchema, StoredProfileSchema } from "../config.js";
+import { ProfilePreflightSchema, ProfileSchema, StoredProfileSchema } from "../config.js";
 import {
   defaultReviewProfile, GEMINI_PROFILE_HEADER, profileProvider, ProviderSchema,
   type Provider, type Profile,
@@ -302,24 +302,28 @@ export async function profileCommand(
   };
   const explicit = flags.get("--if-revision");
   let revision = explicit === undefined ? undefined : integer(explicit, true);
-  let currentRecords: ProfileRecord[] | undefined;
-  const records = async () =>
-    (currentRecords ??=
-      "registry" in deps
-        ? await deps.registry.list()
-        : await listProfiles({
-            endpoint: deps.endpoint,
-            loadToken: deps.loadAdminToken,
-          }));
+  const revisionConflict =
+    "Profile revision conflict; read current profiles before making another change.";
+  const currentRecord = async () => {
+    const records = "registry" in deps
+      ? await deps.registry.list()
+      : await listProfiles({
+          endpoint: deps.endpoint,
+          loadToken: deps.loadAdminToken,
+        });
+    return records.find((record) => record.id === id);
+  };
   let profile: Profile | undefined;
   if (command === "set") {
     const explicit = ProviderSchema.optional().safeParse(flags.get("--provider"));
     if (!explicit.success)
       throw new Error("Invalid profile configuration.");
     const explicitProvider = explicit.data;
-    // Validate every supplied field before any credential or metadata request.
-    const base = ProfileSchema.safeParse({
-      ...(explicitProvider && explicitProvider !== "openai"
+    const schema = explicitProvider !== undefined
+      ? ProfileSchema
+      : ProfilePreflightSchema;
+    const base = schema.safeParse({
+      ...(explicitProvider !== undefined && explicitProvider !== "openai"
         ? { provider: explicitProvider }
         : {}),
       model: required("--model"),
@@ -330,49 +334,37 @@ export async function profileCommand(
       priceVersion: required("--price-version"),
     });
     if (!base.success) throw new Error("Invalid profile configuration.");
-    const previous =
-      explicitProvider === undefined
-        ? (await records()).find((record) => record.id === id)
-        : undefined;
-    // A policy-disabled Gemini record keeps its provider so it can be repaired.
-    const previousProvider =
-      previous?.profile &&
-      (previous.enabled || previous.profile.provider === "gemini")
-        ? profileProvider(previous.profile)
-        : undefined;
-    const provider = explicitProvider ?? previousProvider ?? "openai";
-    const parsed = ProfileSchema.safeParse({
-      ...base.data,
-      ...(provider !== "openai" ? { provider } : {}),
-    });
-    if (!parsed.success) throw new Error("Invalid profile configuration.");
-    profile = parsed.data;
+    profile = base.data;
+    if (explicitProvider === undefined) {
+      const previous = await currentRecord();
+      const currentRevision = previous?.revision ?? 0;
+      if (revision !== undefined && revision !== currentRevision)
+        throw new Error(revisionConflict);
+      revision = currentRevision;
+      // A policy-disabled Gemini record keeps its provider so it can be repaired.
+      const provider =
+        previous?.profile &&
+        (previous.enabled || previous.profile.provider === "gemini")
+          ? profileProvider(previous.profile)
+          : "openai";
+      const parsed = ProfileSchema.safeParse({
+        ...profile,
+        ...(provider !== "openai" ? { provider } : {}),
+      });
+      if (!parsed.success) throw new Error("Invalid profile configuration.");
+      profile = parsed.data;
+    }
   }
-  if (
-    currentRecords &&
-    revision !== undefined &&
-    revision !==
-      (currentRecords.find((record) => record.id === id)?.revision ?? 0)
-  )
-    throw new Error(
-      "Profile revision conflict; read current profiles before making another change.",
-    );
+  revision ??= (await currentRecord())?.revision ?? 0;
   if ("registry" in deps) {
-    revision ??=
-      (await records()).find((record) => record.id === id)?.revision ?? 0;
     const result = await (command === "set"
       ? deps.registry.set(id!, profile!, revision)
       : deps.registry.remove(id!, revision));
     if (result.status === "conflict")
-      throw new Error(
-        "Profile revision conflict; read current profiles before making another change.",
-      );
+      throw new Error(revisionConflict);
     return result;
   }
   const options = { endpoint: deps.endpoint, loadToken: deps.loadAdminToken };
-  if (revision === undefined)
-    revision =
-      (await records()).find((record) => record.id === id)?.revision ?? 0;
   const payload = await request(
     options,
     `/admin/profiles/${encodeURIComponent(id!)}`,

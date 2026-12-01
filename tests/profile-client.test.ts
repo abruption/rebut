@@ -16,6 +16,12 @@ const profile = {
   outputMicrousdPerMillion: 2_000_000,
   priceVersion: "synthetic-v1",
 };
+const fable: ProfileRecord = {
+  id: "fable-medium",
+  revision: 7,
+  enabled: true,
+  profile: { ...profile, provider: "anthropic", model: "claude-fable-5-2" },
+};
 const servers: Server[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -46,7 +52,7 @@ async function fixture() {
     authorization?: string;
     body?: Record<string, unknown>;
   }> = [];
-  let race = false;
+  let concurrentRecord: ProfileRecord | undefined;
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -80,8 +86,9 @@ async function fixture() {
     if (token !== "Bearer synthetic-admin")
       return send(403, { private: "admin secret" });
     const id = decodeURIComponent(path.slice("/admin/profiles/".length));
+    if (concurrentRecord) records.set(concurrentRecord.id, concurrentRecord);
     const previous = records.get(id);
-    if (race || body.expected_revision !== (previous?.revision ?? 0))
+    if (body.expected_revision !== (previous?.revision ?? 0))
       return send(409, { status: "conflict", private: "do not print body" });
     const record: ProfileRecord = {
       id,
@@ -108,21 +115,25 @@ async function fixture() {
     deps,
     records,
     requests,
-    race: () => {
-      race = true;
+    race: (record: ProfileRecord) => {
+      concurrentRecord = record;
     },
   };
 }
 
-const setArgs = (id = "future.medium", price = "1.234567") => [
+const setArgs = (
+  id = "future.medium",
+  price = "1.234567",
+  { model = "gpt-99-future", reasoning = "future_effort", maxOutputTokens = "8192" } = {},
+) => [
   "set",
   id,
   "--model",
-  "gpt-99-future",
+  model,
   "--reasoning",
-  "future_effort",
+  reasoning,
   "--max-output-tokens",
-  "8192",
+  maxOutputTokens,
   "--input-usd-per-million",
   price,
   "--output-usd-per-million",
@@ -130,6 +141,11 @@ const setArgs = (id = "future.medium", price = "1.234567") => [
   "--price-version",
   "explicit-price-v2",
 ];
+const fableArgs = setArgs(fable.id, undefined, {
+  model: "claude-fable-5-2",
+  reasoning: "medium",
+  maxOutputTokens: "30000",
+});
 
 describe("remote profile client", () => {
   it("lists and resolves revision-zero seed profiles and CAS replaces them at expected revision zero", async () => {
@@ -210,6 +226,66 @@ describe("remote profile client", () => {
     expect(f.deps.loadReviewToken).not.toHaveBeenCalled();
     expect(JSON.stringify(output)).not.toContain("synthetic-admin");
   });
+  it("updates a stored Fable profile with its inferred provider and snapshot revision", async () => {
+    const f = await fixture();
+    f.records.set(fable.id, fable);
+    const output = await profileCommand(fableArgs, f.deps);
+    const saved = f.records.get(fable.id);
+    expect(output).toEqual({ status: "updated", record: saved });
+    expect(saved).toMatchObject({
+      revision: 8,
+      enabled: true,
+      profile: { provider: "anthropic", maxOutputTokens: 30_000 },
+    });
+    expect(f.requests.map(({ method, path }) => [method, path])).toEqual([
+      ["GET", expect.stringMatching(/^\/(?:v2\/)?profiles$/)],
+      ["PUT", "/admin/profiles/fable-medium"],
+    ]);
+    expect(f.requests[1]?.body).toMatchObject({
+      expected_revision: 7,
+      profile: { provider: "anthropic", maxOutputTokens: 30_000 },
+    });
+  });
+  it.each([
+    ["a malformed model", setArgs("future", undefined, { model: "invalid model" })],
+    ["an unsupported extended limit", setArgs("future", undefined, { maxOutputTokens: "16385" })],
+    ["an unsupported Fable effort with an extended limit", setArgs("fable", undefined, { model: "claude-fable-5-2", maxOutputTokens: "30000" })],
+    ["a limit above 50,000", setArgs("fable", undefined, { model: "claude-fable-5-2", reasoning: "medium", maxOutputTokens: "50001" })],
+    ["an explicit OpenAI model/limit mismatch", [...fableArgs, "--provider", "openai"]],
+    ["an unsupported explicit Anthropic effort", [...setArgs(), "--provider", "anthropic"]],
+    ["an unsupported explicit Gemini model", [...setArgs(), "--provider", "gemini"]],
+  ])("rejects %s before loading credentials or accessing Worker profiles", async (_label, args) => {
+    const f = await fixture();
+    await expect(profileCommand(args, f.deps)).rejects.toThrow("Invalid profile configuration.");
+    expect(f.requests).toEqual([]);
+    expect(f.deps.loadAdminToken).not.toHaveBeenCalled();
+    expect(f.deps.loadReviewToken).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["new", undefined],
+    ["tombstoned", { id: fable.id, revision: 8, enabled: false }],
+  ])("defaults a %s profile to OpenAI and rejects Fable's extended limit", async (_label, previous) => {
+    const f = await fixture();
+    if (previous) f.records.set(fable.id, previous);
+    await expect(profileCommand(fableArgs, f.deps)).rejects.toThrow("Invalid profile configuration.");
+    expect(f.requests.map(({ method, path }) => [method, path])).toEqual([
+      ["GET", expect.stringMatching(/^\/(?:v2\/)?profiles$/)],
+    ]);
+    expect(f.records.get(fable.id)).toEqual(previous);
+  });
+  it.each([
+    ["6", "revision conflict"],
+    ["7", "Invalid profile configuration."],
+  ])("checks revision %s before validating the inferred provider's policy", async (revision, message) => {
+    const f = await fixture();
+    f.records.set(fable.id, fable);
+    const args = setArgs(fable.id, undefined, { model: "gpt-6.2-astra", maxOutputTokens: "30000" });
+    await expect(profileCommand([...args, "--if-revision", revision], f.deps)).rejects.toThrow(message);
+    expect(f.requests.map(({ method, path }) => [method, path])).toEqual([
+      ["GET", expect.stringMatching(/^\/(?:v2\/)?profiles$/)],
+    ]);
+    expect(f.records.get(fable.id)).toEqual(fable);
+  });
   it("reads revision for removal and supports explicit provider/revision without a snapshot", async () => {
     const f = await fixture();
     expect(await profileCommand(["remove", "astra-medium"], f.deps)).toEqual({
@@ -236,11 +312,22 @@ describe("remote profile client", () => {
   });
   it("surfaces a CAS race safely and never retries the write", async () => {
     const f = await fixture();
-    f.race();
-    await expect(profileCommand(setArgs(), f.deps)).rejects.toThrow(
+    f.records.set(fable.id, fable);
+    const concurrent = {
+      ...fable,
+      revision: 8,
+      profile: { ...profile, maxOutputTokens: 2048 },
+    };
+    f.race(concurrent);
+    await expect(profileCommand(fableArgs, f.deps)).rejects.toThrow(
       "revision conflict",
     );
     expect(f.requests.map((request) => request.method)).toEqual(["GET", "PUT"]);
+    expect(f.requests[1]?.body).toMatchObject({
+      expected_revision: 7,
+      profile: { provider: "anthropic", maxOutputTokens: 30_000 },
+    });
+    expect(f.records.get(fable.id)).toEqual(concurrent);
   });
   it("does not accept reviewer credentials for administration or disclose token/error bodies", async () => {
     const f = await fixture();
@@ -502,5 +589,12 @@ it("reads a policy-disabled Gemini profile and preserves its provider when repai
     status: "updated",
     record: { id: disabled.id, revision: 8, enabled: true, profile: { provider: "gemini" } },
   });
-  expect(f.requests.at(-1)?.body).toMatchObject({ expected_revision: 7, profile: { provider: "gemini" } });
+  expect(f.requests.slice(1).map(({ method, path }) => [method, path])).toEqual([
+    ["GET", expect.stringMatching(/^\/(?:v2\/)?profiles$/)],
+    ["PUT", "/admin/profiles/gemini-neon"],
+  ]);
+  expect(f.requests.at(-1)?.body).toMatchObject({
+    expected_revision: 7,
+    profile: { provider: "gemini", outputMicrousdPerMillion: 15_000_000 },
+  });
 });

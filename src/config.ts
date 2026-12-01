@@ -5,12 +5,20 @@ import { geminiModel, geminiReasoning } from "./gemini.js";
 const SafeInt = z.number().int().positive().max(1_000_000_000_000);
 const DailySpend = z.number().int().nonnegative().max(1_000_000_000_000);
 export const LOCAL_BUDGET_ENV = "REBUT_LOCAL_BUDGET_LIMITS";
+const standardOutputLimit = 16_384;
 const extendedOutputModel = {
   openai: "gpt-6.2-astra",
   anthropic: "claude-fable-5-2",
 };
-export const StoredProfileSchema = z
-  .object({
+const supportsAnthropicReasoning = (reasoning: string | undefined) =>
+  reasoning === undefined ||
+  ["low", "medium", "high", "xhigh", "max"].includes(reasoning);
+const outputLimitError = {
+  path: ["maxOutputTokens"],
+  message: "This model supports up to 16,384 output tokens in Rebut.",
+};
+const ProfileFieldsSchema = z
+  .strictObject({
     provider: ProviderSchema.optional(),
     model: z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/),
     reasoning: z
@@ -21,24 +29,28 @@ export const StoredProfileSchema = z
     inputMicrousdPerMillion: SafeInt,
     outputMicrousdPerMillion: SafeInt,
     priceVersion: z.string().min(1).max(100),
-  })
-  .strict()
+  });
+
+export const ProfilePreflightSchema = ProfileFieldsSchema.refine(
+  (p) =>
+    p.maxOutputTokens <= standardOutputLimit ||
+    p.model === extendedOutputModel.openai ||
+    (p.model === extendedOutputModel.anthropic && supportsAnthropicReasoning(p.reasoning)),
+  outputLimitError,
+);
+
+export const StoredProfileSchema = ProfileFieldsSchema
   .refine(
     (p) =>
-      p.provider !== "anthropic" ||
-      p.reasoning === undefined ||
-      ["low", "medium", "high", "xhigh", "max"].includes(p.reasoning),
+      p.provider !== "anthropic" || supportsAnthropicReasoning(p.reasoning),
     "Unsupported Anthropic effort",
   )
   .refine(
     (p) =>
       p.provider === "gemini" ||
-      p.maxOutputTokens <= 16_384 ||
+      p.maxOutputTokens <= standardOutputLimit ||
       p.model === extendedOutputModel[p.provider ?? "openai"],
-    {
-      path: ["maxOutputTokens"],
-      message: "This model supports up to 16,384 output tokens in Rebut.",
-    },
+    outputLimitError,
   );
 
 /** A stored Gemini profile stays readable if the current execution policy changes. */
@@ -47,7 +59,7 @@ export function canExecuteProfile(profile: Profile): boolean {
   const rates = geminiModel(profile.model);
   return !!rates &&
     geminiReasoning(profile.reasoning) &&
-    profile.maxOutputTokens <= 16_384 &&
+    profile.maxOutputTokens <= standardOutputLimit &&
     profile.inputMicrousdPerMillion >= rates.inputMicrousdPerMillion &&
     profile.outputMicrousdPerMillion >= rates.outputMicrousdPerMillion;
 }

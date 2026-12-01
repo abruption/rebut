@@ -361,6 +361,35 @@ it("configures local spend caps and extended provider profiles through the packa
       ),
     );
   }));
+it("updates a stored local Fable profile's output limit without specifying the provider", async () =>
+  fixture(async (dir) => {
+    const setFable = (limit: string, ...flags: string[]) =>
+      cli(dir, [
+        "profile", "set", "local-fable", "--model", "claude-fable-5-2",
+        "--reasoning", "medium", "--max-output-tokens", limit,
+        "--input-usd-per-million", "1", "--output-usd-per-million", "2",
+        "--price-version", "fixture", ...flags,
+      ]);
+    const initial = setFable("4096", "--provider", "anthropic");
+    expect(initial.status, initial.stderr).toBe(0);
+    expect(JSON.parse(initial.stdout).record).toMatchObject({
+      revision: 1,
+      profile: { provider: "anthropic", maxOutputTokens: 4096 },
+    });
+
+    const updated = setFable("30000", "--if-revision", "1");
+    expect(updated.status, updated.stderr).toBe(0);
+    const record = JSON.parse(updated.stdout).record;
+    expect(record).toMatchObject({
+      id: "local-fable",
+      revision: 2,
+      enabled: true,
+      profile: { provider: "anthropic", maxOutputTokens: 30_000 },
+    });
+    const listed = cli(dir, ["profile", "list"]);
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(JSON.parse(listed.stdout).profiles).toContainEqual(record);
+  }));
 it("rejects an invalid local budget override before opening SQLite", async () =>
   fixture(async (dir) => {
     for (const invalid of ["bad-json", '{"monthlyMicrousd":0}', '{"maxConcurrent":10}']) {
