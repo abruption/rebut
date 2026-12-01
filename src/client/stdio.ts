@@ -18,7 +18,7 @@ const REVIEW_GUIDANCE =
 export async function serveStdio(options: RemoteOptions): Promise<void> {
   // Modern MCP can abort one HTTP POST. Auto negotiation retains 2025-era support.
   const remote = await connectRemote(options, "auto");
-  const server = new McpServer({ name: "rebut-mcp", version: "0.7.1" });
+  const server = new McpServer({ name: "rebut-mcp", version: "0.7.2" });
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
     finish = resolve;

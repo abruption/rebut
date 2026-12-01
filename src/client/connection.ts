@@ -88,7 +88,7 @@ export async function connectRemote(
     },
   });
   const client = new Client(
-    { name: "rebut-mcp", version: "0.7.1" },
+    { name: "rebut-mcp", version: "0.7.2" },
     { versionNegotiation: { mode: negotiation } },
   );
   const close = client.close.bind(client);
