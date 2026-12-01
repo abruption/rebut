@@ -17,6 +17,7 @@ import { Ledger } from "./ledger.js";
 import { validMonthlyStartDay } from "./budget-cycle.js";
 import { parseConfig } from "./config.js";
 import { profileApi } from "./profile-api.js";
+import { PROFILE_PAGE_PATH } from "./profile-pagination.js";
 export interface Env extends ReviewEnvironment {
   AUTH_TOKENS: string;
   ADMIN_TOKEN_SHA256?: string;
@@ -74,9 +75,10 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+    const profileReadRoute =
+      url.pathname === "/profiles" || url.pathname === PROFILE_PAGE_PATH;
     const profileRoute =
-      url.pathname === "/profiles" ||
-      /^\/admin\/profiles\/[^/]+$/.test(url.pathname);
+      profileReadRoute || /^\/admin\/profiles\/[^/]+$/.test(url.pathname);
     const budgetStartDay = /^\/admin\/budget\/start-day\/([0-9]{1,2})$/.exec(
       url.pathname,
     );
@@ -132,10 +134,9 @@ export default {
             return reply({ status: "budget_storage_unavailable" }, 503);
           }
         }
-        const reader =
-          url.pathname === "/profiles"
-            ? await authenticate(request, authConfig.principals)
-            : null;
+        const reader = profileReadRoute
+          ? await authenticate(request, authConfig.principals)
+          : null;
         return await profileApi(request, config, env.DB, isAdmin, !!reader);
       }
       const principal = await authenticate(request, authConfig.principals);

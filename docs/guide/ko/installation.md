@@ -189,7 +189,7 @@ rebut collect --preset cross-check --root . --request-id review-003 \
 
 1. 소스를 체크아웃해 `npm ci --ignore-scripts`를 실행합니다. `wrangler.jsonc`를 무시되는 `wrangler.private.json`으로 복사하고 계정·Worker 이름·호스트 설정을 자신의 값으로 바꿉니다.
 2. `npx wrangler d1 create rebut-ledger --config wrangler.private.json`으로 D1을 생성하고 비공개 설정의 `DB` 바인딩에 ID를 넣습니다.
-3. `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json`으로 기존 `0001`·`0002`를 적용합니다. 업그레이드는 같은 D1과 요청 행을 유지합니다.
+3. Worker 배포 전에 `npx wrangler d1 migrations apply rebut-ledger --remote --config wrangler.private.json`으로 미적용 마이그레이션을 모두 적용합니다. `0004`는 프로필 목록을 페이지로 조회하는 데 필요합니다. 업그레이드는 같은 D1과 요청 행을 유지합니다.
 4. `npx wrangler deploy --config wrangler.private.json`으로 배포합니다. 설정 전에는 503을 반환합니다.
 5. `npx wrangler secret put NAME --config wrangler.private.json`의 대화형 입력으로 아래 시크릿을 저장합니다. 값을 인자에 넣지 마세요.
 
