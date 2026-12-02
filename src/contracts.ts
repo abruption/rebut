@@ -120,6 +120,62 @@ export const ReviewInputSchema = z
     }
   });
 export type ReviewInput = z.infer<typeof ReviewInputSchema>;
+const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
+const PriorFindingIndex = z.number().int().min(0).max(99);
+const VerificationPriorSchema = z.strictObject({
+  request_id: SafeId.max(80).describe("Caller reference, which may be used in more than one verification."),
+  result_sha256: Sha256Schema.describe("Caller-recorded hash of the prior result. Rebut cannot authenticate it."),
+  requirements_sha256: Sha256Schema.describe("SHA-256 of the unchanged approved requirements as UTF-8."),
+  findings: z.array(z.strictObject({
+    index: PriorFindingIndex,
+    title: z.string().min(1).max(1000),
+    explanation: z.string().min(1).max(4000),
+  })).min(1).max(20),
+});
+export type VerificationPrior = z.infer<typeof VerificationPriorSchema>;
+export const REVIEW_VERIFY_GUIDANCE =
+  "Check selected prior hypotheses against a fresh frozen snapshot with OpenAI or Anthropic. This is a new paid review. Prior claims are caller-provided and unverified. Citation checks confirm submitted line ranges only. If delivery is uncertain, use review_status with the same verification request ID and backend.";
+export const ReviewVerifyInputSchema = z.strictObject({
+  bundle: ReviewInputSchema.describe("Use a fresh schema 2 code bundle with OpenAI or Anthropic and omit result_format."),
+  prior: VerificationPriorSchema,
+  prior_context_sha256: Sha256Schema,
+}).superRefine((value, ctx) => {
+  const { bundle, prior } = value;
+  if (
+    bundle.schema_version !== 2 || bundle.task_kind !== "code" ||
+    bundle.provider === "gemini" || bundle.result_format
+  )
+    ctx.addIssue({
+      code: "custom",
+      path: ["bundle"],
+      message: "Verification requires a schema 2 OpenAI or Anthropic code bundle without result_format",
+    });
+  if (bundle.request_id === prior.request_id)
+    ctx.addIssue({
+      code: "custom",
+      path: ["bundle", "request_id"],
+      message: "Use a fresh verification request ID",
+    });
+  if (new Set(prior.findings.map(({ index }) => index)).size !== prior.findings.length)
+    ctx.addIssue({
+      code: "custom",
+      path: ["prior", "findings"],
+      message: "Prior finding indices must be unique",
+    });
+  if (new TextEncoder().encode(JSON.stringify(value)).byteLength > MAX_INPUT_BYTES)
+    ctx.addIssue({ code: "custom", message: "Input exceeds byte limit" });
+});
+
+// Hash the parsed values as compact ECMAScript JSON in this exact order, encoded as UTF-8.
+export function encodeVerificationContext(prior: VerificationPrior): string {
+  return JSON.stringify({
+    request_id: prior.request_id,
+    result_sha256: prior.result_sha256,
+    requirements_sha256: prior.requirements_sha256,
+    findings: prior.findings.map(({ index, title, explanation }) => ({ index, title, explanation })),
+  });
+}
+
 export function inputProvider(
   input: Pick<ReviewInput, "schema_version" | "provider">,
 ): Provider {
@@ -206,6 +262,25 @@ export const ReviewSchema = z.strictObject({
   additional_evidence: z.array(z.string().max(8000)).max(40),
   findings: z.array(FindingSchema).max(100),
 });
+const VerificationAssessmentSchema = z.strictObject({
+  index: PriorFindingIndex,
+  status: z.enum(["not_present_in_current_evidence", "still_present", "insufficient_evidence"]),
+  explanation: z.string().min(1).max(4000),
+  evidence: z.array(EvidenceSchema).max(3),
+});
+export const VerificationSchema = z.strictObject({
+  summary: z.string().min(1).max(4000),
+  assessments: z.array(VerificationAssessmentSchema).max(20),
+  new_findings: z.array(FindingSchema).max(10),
+  additional_evidence: z.array(z.string().max(1000)).max(10),
+});
+export type VerificationResult = z.infer<typeof VerificationSchema>;
+// Keep the requested provider schema strict; tolerate a missing citation array on receipt.
+export const VerificationOutputSchema = VerificationSchema.extend({
+  assessments: z.array(VerificationAssessmentSchema.extend({
+    evidence: VerificationAssessmentSchema.shape.evidence.default([]),
+  })).max(20),
+});
 export const ExtendedReviewSchema = ReviewSchema.extend({
   findings: z
     .array(
@@ -266,6 +341,7 @@ export type InvalidOutputReason =
   | "schema_mismatch"
   | "ungrounded_finding"
   | "invalid_requirement_coverage"
+  | "invalid_verification_assessment"
   | "usage_over_cap";
 export type UnknownReason =
   | "review_execution_error"
@@ -305,6 +381,7 @@ export interface ReviewOutcome {
   requested_provider?: Provider;
   status: "completed" | "refused" | "incomplete" | "invalid_output" | "unknown";
   review?: Review;
+  verification?: VerificationResult;
   output_schema_version?: 2;
   response_id?: string;
   api_request_id?: string;

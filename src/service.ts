@@ -1,11 +1,14 @@
 import { z } from "zod";
 import {
   ReviewInputSchema,
+  ReviewVerifyInputSchema,
+  encodeVerificationContext,
   inputHash,
   profileProvider,
   inputProvider,
   type Provider,
   type ReviewInput,
+  type VerificationPrior,
 } from "./contracts.js";
 import { parseConfig, StoredProfileSchema } from "./config.js";
 import { Ledger, type LedgerRow, type Reservation } from "./ledger.js";
@@ -92,12 +95,13 @@ export async function pendingMetadata(ledger: Ledger, principal: string) {
     has_more: rows.length > 100,
   };
 }
-async function reviewFingerprint(input: ReviewInput) {
+async function reviewFingerprint(input: ReviewInput, verificationHash?: string) {
   return sha256(
     JSON.stringify({
       input_sha256: input.input_sha256,
       profile: input.profile,
       ...(input.schema_version === 2 ? { provider: input.provider } : {}),
+      ...(verificationHash ? { operation: "review_verify", prior_context_sha256: verificationHash } : {}),
     }),
   );
 }
@@ -106,6 +110,7 @@ async function prepareReview(
   input: ReviewInput,
   fingerprint: string,
   registry: ProfileRegistry,
+  prior?: VerificationPrior,
 ) {
   const selected = await registry.resolve(input.profile);
   if (!selected) return { status: "profile_not_allowed" as const };
@@ -121,11 +126,12 @@ async function prepareReview(
     return { status: "background_profile_unsupported" as const };
   const body = JSON.stringify(input.gemini_background
     ? buildCarbonBackgroundReviewBody(input, profile)
-    : buildReviewBody(input, profile));
+    : buildReviewBody(input, profile, prior));
   const snapshot = {
     requested_provider: provider,
     bundle_schema_version: input.schema_version,
     ...(input.result_format ? { output_schema_version: 2 } : {}),
+    ...(prior ? { verification_schema_version: 1 } : {}),
     requested_model: profile.model,
     requested_reasoning: profile.reasoning,
     profile_revision: selected.revision,
@@ -151,6 +157,7 @@ async function prepareReview(
       provider,
       body,
       revision: selected.revision,
+      prior,
     },
   };
 }
@@ -193,12 +200,35 @@ export async function handleReview(
   env: ReviewEnvironment,
   options: ReviewExecutionOptions = {},
 ) {
-  const input = ReviewInputSchema.parse(raw),
-    config = parseConfig(env.REBUT_CONFIG, env.REBUT_BUDGET_LIMITS);
+  return handleSingleReview(ReviewInputSchema.parse(raw), principal, env, options);
+}
+
+export async function handleReviewVerify(
+  raw: unknown,
+  principal: string,
+  env: ReviewEnvironment,
+  options: ReviewExecutionOptions = {},
+) {
+  const { bundle, prior, prior_context_sha256 } = ReviewVerifyInputSchema.parse(raw);
+  if ((await sha256(encodeVerificationContext(prior))) !== prior_context_sha256)
+    return { status: "prior_context_hash_mismatch" };
+  if ((await sha256(bundle.requirements)) !== prior.requirements_sha256)
+    return { status: "requirements_hash_mismatch" };
+  return handleSingleReview(bundle, principal, env, options, { prior, hash: prior_context_sha256 });
+}
+
+async function handleSingleReview(
+  input: ReviewInput,
+  principal: string,
+  env: ReviewEnvironment,
+  options: ReviewExecutionOptions,
+  verification?: { prior: VerificationPrior; hash: string },
+) {
+  const config = parseConfig(env.REBUT_CONFIG, env.REBUT_BUDGET_LIMITS);
   if ((await inputHash(input)) !== input.input_sha256)
     return { status: "input_hash_mismatch" };
   const ledger = new Ledger(env.DB);
-  const fingerprint = await reviewFingerprint(input);
+  const fingerprint = await reviewFingerprint(input, verification?.hash);
   const existing = await ledger.get(principal, input.request_id);
   if (existing)
     return existing.fingerprint === fingerprint
@@ -210,6 +240,7 @@ export async function handleReview(
     input,
     fingerprint,
     new ProfileRegistry(env.DB, config.profiles),
+    verification?.prior,
   );
   if (prepared.status !== "prepared") return prepared;
   const apiKey = await loadProviderKey(prepared.review.provider, env, options);
@@ -350,7 +381,7 @@ function groupResult(
 }
 
 async function executeReview(
-  { input, profile, provider, body, revision }: PreparedReview,
+  { input, profile, provider, body, revision, prior }: PreparedReview,
   apiKey: string,
   ledger: Ledger,
   row: LedgerRow,
@@ -370,6 +401,7 @@ async function executeReview(
       options.fetcher,
       options.signal,
       body,
+      prior,
     );
   } catch {
     outcome = {
@@ -385,12 +417,13 @@ async function executeReview(
       price_version: profile.priceVersion,
     };
   }
-  const { review, ...outcomeInfo } = outcome;
+  const { review, verification, ...outcomeInfo } = outcome;
   const info = {
     ...outcomeInfo,
     requested_provider: provider,
     bundle_schema_version: input.schema_version,
     ...(input.result_format ? { output_schema_version: 2 } : {}),
+    ...(prior ? { verification_schema_version: 1 } : {}),
     requested_reasoning: profile.reasoning,
     profile_revision: revision,
   };
@@ -412,6 +445,7 @@ async function executeReview(
     ...info,
     ...(ledgerStatus ? { ledger_status: ledgerStatus } : {}),
     review,
+    ...(verification ? { verification } : {}),
     input_sha256: input.input_sha256,
     result_replay_available: false,
   };

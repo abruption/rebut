@@ -9,7 +9,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import {
   defaultReviewProfile,
+  REVIEW_VERIFY_GUIDANCE,
   ReviewInputSchema,
+  ReviewVerifyInputSchema,
   type Provider,
   type ReviewInput,
 } from "./contracts.js";
@@ -19,6 +21,7 @@ import { applySpendOverrides, LOCAL_BUDGET_ENV, parseConfig } from "./config.js"
 import {
   handleReview,
   handleReviewMany,
+  handleReviewVerify,
   pendingMetadata,
   statusMetadata,
   ProviderKeyUnavailable,
@@ -203,7 +206,7 @@ export async function openLocalRuntime(
   const active = new Set<Promise<object>>();
   let closing: Promise<void> | undefined;
   async function runLocalReview(
-    handler: typeof handleReview | typeof handleReviewMany,
+    handler: typeof handleReview | typeof handleReviewMany | typeof handleReviewVerify,
     raw: unknown,
     signal?: AbortSignal,
   ) {
@@ -235,6 +238,8 @@ export async function openLocalRuntime(
     },
     review: (raw: unknown, signal?: AbortSignal) =>
       runLocalReview(handleReview, raw, signal),
+    reviewVerify: (raw: unknown, signal?: AbortSignal) =>
+      runLocalReview(handleReviewVerify, raw, signal),
     reviewMany: (raw: unknown, signal?: AbortSignal) =>
       runLocalReview(handleReviewMany, raw, signal),
     pending: () => pendingMetadata(ledger, PRINCIPAL),
@@ -297,11 +302,15 @@ export async function localMcpServer(
     unavailable = hasPreference;
   }
   const server = new McpServer({ name: "rebut-mcp", version: "0.7.3" });
-  const review = async (input: ReviewInput, signal: AbortSignal) => {
+  const singleReview = async (
+    handler: typeof runtime.review,
+    input: unknown,
+    signal: AbortSignal,
+  ) => {
     // Preferences are collection/description hints. The explicit frozen
     // request profile and existing-ID metadata remain authoritative.
     try {
-      return toolResult(await runtime.review(input, signal));
+      return toolResult(await handler(input, signal));
     } catch (error) {
       if (error instanceof ProviderKeyUnavailable)
         return {
@@ -322,6 +331,8 @@ export async function localMcpServer(
       };
     }
   };
+  const review = (input: ReviewInput, signal: AbortSignal) =>
+    singleReview(runtime.review, input, signal);
   server.registerTool(
     "review",
     {
@@ -329,6 +340,11 @@ export async function localMcpServer(
       inputSchema: ReviewInputSchema,
     },
     (input, extra) => review(input, extra.mcpReq.signal),
+  );
+  server.registerTool(
+    "review_verify",
+    { description: REVIEW_VERIFY_GUIDANCE, inputSchema: ReviewVerifyInputSchema },
+    (input, extra) => singleReview(runtime.reviewVerify, input, extra.mcpReq.signal),
   );
   server.registerTool(
     "review_status",

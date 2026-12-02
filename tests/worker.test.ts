@@ -2,7 +2,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { GEMINI_PROFILE_HEADER, inputHash } from "../src/contracts.js";
+import { encodeVerificationContext, GEMINI_PROFILE_HEADER, inputHash } from "../src/contracts.js";
 import { Ledger } from "../src/ledger.js";
 let mf: Miniflare,
   calls = 0;
@@ -136,6 +136,8 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
               return new Response("private malformed provider body", {
                 headers: { "x-request-id": "req_malformed_fixture" },
               });
+            const request = (await req.json()) as { text: { format: { name: string } } };
+            const verification = request.text.format.name === "rebut_review_verify";
             return new Response(
               JSON.stringify({
                 id: "resp_mock",
@@ -156,7 +158,16 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
                     content: [
                       {
                         type: "output_text",
-                        text: JSON.stringify({
+                        text: JSON.stringify(verification ? {
+                          summary: "Synthetic verification",
+                          assessments: [{
+                            index: 4,
+                            status: "not_present_in_current_evidence",
+                            explanation: "The submitted constant is now 1.",
+                            evidence: [{ path: "sample.ts", line: 1, end_line: 1 }],
+                          }],
+                          new_findings: [], additional_evidence: [],
+                        } : {
                           summary: "No supported defects.",
                           findings: [],
                           additional_evidence: [],
@@ -184,6 +195,7 @@ beforeAll(async () => {
   const db = await mf.getD1Database("DB");
   await migrateLedgerAndProfiles(db);
 }, 20000);
+
 afterAll(async () => {
   await mf?.dispose();
 });
@@ -309,6 +321,7 @@ it("lists real MCP tools and runs synthetic review exactly once", async () => {
   const body = (await decode(listed)) as any;
   expect(body.result.tools.map((t: any) => t.name)).toEqual([
     "review",
+    "review_verify",
     "review_many",
     "review_status",
     "review_resume",
@@ -1307,3 +1320,53 @@ it.each([false, true])("calls a three-provider group once and preserves its outc
     await isolated.dispose();
   }
 }, 20000);
+
+it("returns live verification without retaining prior context or the result in D1", async () => {
+  const tool = async (name: string, args: object, auth = token) => {
+    const response = (await decode(await rpc("tools/call", { name, arguments: args }, auth))) as {
+      result: { content: [{ text: string }] };
+    };
+    return JSON.parse(response.result.content[0].text);
+  };
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const bundle = {
+    schema_version: 2 as const,
+    provider: "openai" as const,
+    task_kind: "code" as const,
+    requirements: "Preserve value",
+    files: [{ path: "sample.ts", start_line: 1, content: "export const value = 1;\n" }],
+    diff: "",
+    request_id: "worker-verification",
+    profile: "astra-medium",
+    input_sha256: "",
+  };
+  bundle.input_sha256 = await inputHash(bundle);
+  const prior = {
+    request_id: "not-in-this-ledger",
+    requirements_sha256: hash(bundle.requirements),
+    result_sha256: hash("old report"),
+    findings: [{ index: 4, title: "Private prior claim", explanation: "Value was wrong" }],
+  };
+  const input = { bundle, prior, prior_context_sha256: hash(encodeVerificationContext(prior)) };
+  const before = calls;
+  const live = await tool("review_verify", input);
+  expect(live).toMatchObject({
+    status: "completed",
+    verification_schema_version: 1,
+    result_replay_available: false,
+    verification: { assessments: [{ index: 4, status: "not_present_in_current_evidence" }] },
+  });
+  const metadata = await tool("review_status", { request_id: bundle.request_id });
+  expect(metadata).toMatchObject({ status: "completed", budget_accounted_microusd: 1600 });
+  expect(await tool("review_verify", input)).not.toHaveProperty("verification");
+  expect(await tool("review", bundle)).toEqual({ status: "conflict" });
+  expect(await tool("review_status", { request_id: bundle.request_id }, otherToken)).toEqual({ status: "not_found" });
+  const db = await mf.getD1Database("DB");
+  const row = await new Ledger(db).get("test", bundle.request_id);
+  const stored = JSON.stringify(row);
+  expect(stored).not.toMatch(/Private prior claim|Synthetic verification|not-in-this-ledger/);
+  expect(stored).not.toContain(input.prior_context_sha256);
+  expect(stored).not.toContain(prior.requirements_sha256);
+  expect(stored).not.toContain(prior.result_sha256);
+  expect(calls).toBe(before + 1);
+});

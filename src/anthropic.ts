@@ -70,6 +70,7 @@ export function buildAnthropicBody(
   profile: Profile,
   instructions: string,
   material: string,
+  verificationSchema?: z.ZodType,
 ) {
   if (
     profile.reasoning !== undefined &&
@@ -83,7 +84,7 @@ export function buildAnthropicBody(
     inference_geo: "global",
     system:
       instructions +
-      " Use a nonempty summary and nonempty finding text, positive integer line/end_line values within supplied evidence, at most 100 findings and 40 additional_evidence entries. End lines must not precede start lines.",
+      (verificationSchema ? "" : " Use a nonempty summary and nonempty finding text, positive integer line/end_line values within supplied evidence, at most 100 findings and 40 additional_evidence entries. End lines must not precede start lines."),
     messages: [
       {
         role: "user",
@@ -95,7 +96,7 @@ export function buildAnthropicBody(
       format: {
         type: "json_schema",
         schema: anthropicSchema(
-          z.toJSONSchema(reviewResponseSchema(input), { target: "draft-7" }),
+          z.toJSONSchema(verificationSchema ?? reviewResponseSchema(input), { target: "draft-7" }),
         ),
       },
     },

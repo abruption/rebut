@@ -375,6 +375,7 @@ it("serves genuine local MCP tools and metadata without a provider key", async (
       await Promise.all([client.connect(a), server.connect(b)]);
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual([
         "review",
+        "review_verify",
         "review_status",
         "review_pair",
         "review_many",

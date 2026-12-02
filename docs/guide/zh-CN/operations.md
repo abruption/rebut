@@ -42,6 +42,48 @@ SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能�
 3. 将包含原请求 ID 和输入哈希的 Carbon 单次审查冻结材料包传给 `review_resume`。如果通过组提交，请使用该 Carbon 成员原始的、已固定供应商的材料包。可以单独收集并保留 ID 和哈希相同的副本。审查仍在进行或暂时无法查询时，可用同一材料包再次调用 `review_resume`。此调用只查询已有的 Google 交互记录。
 4. 取得并保存最终结果后，如需删除 Google 保存的交互记录，请向 `review_ack` 传入 `request_id`。D1 会保留请求元数据。如果 Codex 配置使用 `enabled_tools`，请添加 `review_resume` 和 `review_ack`。 要删除无法验证的 `unknown` 结果在 Google 上的副本，请显式传入 `discard_unverified: true`。
 
+## 显式选择后续验证 (`review_verify`)
+
+`review_verify` 在本地模式和已升级的 Worker 上，将所选历史问题与当前证据进行对照。这是需要显式选择的新付费审查，普通 `review` 保持不变。如果现有 Codex MCP 注册通过 `enabled_tools` 限制工具，请添加 `review_verify` 并重启宿主。所选配置档的输出令牌上限和预算限制仍然适用。
+
+准备新的 `code` 材料包，使用 `schema_version: 2`，并将供应商固定为 `openai` 或 `anthropic`；不支持 Gemini。必要时使用 `rebut collect --output-schema 1` 省略 `result_format`。输出模式 1 不代表输入模式 1。保持已批准需求原文完全不变，并保留其 UTF-8 SHA-256。当前 `bundle.request_id` 必须不同于 `prior.request_id`。历史 ID 是调用方的引用，可在多次验证中复用，并非经过认证的服务器历史记录。
+
+提交 `{bundle, prior: {request_id, result_sha256, requirements_sha256, findings: [{index, title, explanation}]}, prior_context_sha256}`。选择 1–20 条历史问题，使用 0–99 范围内不重复的零基索引；标题为 1–1,000 字符，说明为 1–4,000 字符。`result_sha256` 用于锚定调用方保存的完整历史结果，不认证来源、不建立服务器端结果映射，也不支持正文重放。请先从所选问题的文本中去除敏感信息，再计算哈希并提交。旧源代码和完整历史结果请保留在本地。
+
+验证各值后，使用 ECMAScript `JSON.stringify` 按下方精确字段顺序规范化历史上下文。每条问题也按 `index`、`title`、`explanation` 排序。保留提交数组的顺序，使用字符串外不含空白的紧凑 JSON，以 UTF-8 编码且不进行 Unicode 规范化；引号和换行采用 JavaScript 的转义规则。对这些字节计算 SHA-256，得到 `prior_context_sha256`。以下 Node.js 示例读取当前材料包、未更改的已批准需求、所选问题数组及本地保存的完整历史结果。请按需更改调用方引用 `previous-001`，将输出对象提交给 `review_verify`。
+
+```js
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const bundle = JSON.parse(readFileSync("current.bundle.json", "utf8"));
+const requirements = readFileSync("approved-requirements.txt", "utf8");
+const selected = JSON.parse(readFileSync("selected-findings.json", "utf8"));
+if (bundle.requirements !== requirements)
+  throw new Error("Requirements changed");
+const prior = {
+  request_id: "previous-001",
+  result_sha256: sha256(readFileSync("prior-result.json")),
+  requirements_sha256: sha256(Buffer.from(requirements, "utf8")),
+  findings: selected.map(({ index, title, explanation }) => ({
+    index,
+    title,
+    explanation,
+  })),
+};
+if (bundle.request_id === prior.request_id)
+  throw new Error("Use a new request ID");
+const input = {
+  bundle,
+  prior,
+  prior_context_sha256: sha256(Buffer.from(JSON.stringify(prior), "utf8")),
+};
+process.stdout.write(JSON.stringify(input));
+```
+
+实时响应的 `verification` 包含 `summary`、`assessments`、`new_findings` 和 `additional_evidence`。评估状态为 `not_present_in_current_evidence`、`still_present` 或 `insufficient_evidence`。前两种状态必须包含对当前证据的有效引用；引用缺失或不可用时会改为 `insufficient_evidence`。Rebut 只检查引用的行号是否在提交范围内。请对照引用内容和说明，判断证据能否支持评估。这些评估不证明历史缺陷已修复，也不提供自动合并结论。请将实时结果保存到本地；超时或结果不确定后，使用相同请求 ID 和后端查询 `review_status`。状态查询不重放正文，也不授权另一次付费调用。
+
 ## 升级与密钥轮换
 
 0.3.0 按[安装指南](installation.md#codex-注册与更新)的分步顺序更新。保留自定义目录，注册前备份整个 `config.toml`。参见[安装命令](installation.md#codex-注册与更新)。

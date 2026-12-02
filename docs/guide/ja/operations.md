@@ -42,6 +42,48 @@ Worker の D1 に `0005_carbon_interactions.sql` を適用し、`REBUT_CARBON_BA
 3. 元のリクエスト ID と入力ハッシュを含む Carbon の単件用バンドルを `review_resume` に渡します。グループで送信した場合は、対象の Carbon メンバーのプロバイダーを固定した元のバンドルを使用します。同じ ID とハッシュで個別に収集したバンドルを保存しておけます。処理中、または一時的に取得できない場合は、同じバンドルで再度 `review_resume` を呼び出します。この呼び出しは既存の Google インタラクションを照会します。
 4. 最終結果を取得して保存した後、Google に保存されたインタラクションを削除するには、`request_id` を `review_ack` に渡します。D1 にはリクエストのメタデータが残ります。Codex で `enabled_tools` を設定している場合は、`review_resume` と `review_ack` を追加してください。 検証できない `unknown` の Google 保存データを削除する場合は、`discard_unverified: true` を明示してください。
 
+## 明示的に選ぶ追跡検証 (`review_verify`)
+
+`review_verify` は、ローカルモードと更新済みの Worker で、選択した過去の指摘を現在の証拠と照合します。明示的に選択する新しい有料レビューです。通常の `review` は変更されません。既存の Codex MCP 登録で `enabled_tools` を制限している場合は、`review_verify` を追加してホストを再起動してください。選択したプロファイルの出力トークン上限と予算上限は引き続き適用されます。
+
+`schema_version: 2` で、プロバイダーを `openai` または `anthropic` に固定した新しい `code` バンドルを準備します。Gemini は非対応です。必要に応じて `rebut collect --output-schema 1` を使い、`result_format` を省略してください。出力スキーマ 1 は入力スキーマ 1 を意味しません。承認済み要件を一字も変えず、その UTF-8 SHA-256 を維持します。現在の `bundle.request_id` は `prior.request_id` と異なる必要があります。過去の ID は複数の検証で再利用できる呼び出し元の参照であり、認証されたサーバー履歴ではありません。
+
+`{bundle, prior: {request_id, result_sha256, requirements_sha256, findings: [{index, title, explanation}]}, prior_context_sha256}` を送信します。過去の指摘を 1–20 件選び、ゼロ始まりの 0–99 の範囲で重複しないインデックスを指定します。タイトルは 1–1,000 文字、説明は 1–4,000 文字です。`result_sha256` は呼び出し元が保存した過去の結果全体を固定する基準値です。出所の認証、サーバー側の結果マッピング、本文の再取得は行いません。選択した指摘から機密情報を除いてから、ハッシュを計算して送信します。過去のソースコードと結果全体はローカルに保管してください。
+
+値の検証後、以下のフィールド順で ECMAScript `JSON.stringify` を使って過去のコンテキストを正規化します。各指摘も `index`、`title`、`explanation` の順です。送信する配列の順序を保ち、文字列外の空白を含まない JSON を使い、Unicode 正規化なしの UTF-8 でエンコードします。引用符と改行は JavaScript のエスケープ規則に従います。そのバイト列の SHA-256 が `prior_context_sha256` です。次の Node.js 例は、現在のバンドル、変更していない承認済み要件、選択した指摘の配列、ローカルに保存した過去の結果全体を読みます。呼び出し元の参照 `previous-001` は必要に応じて変更してください。出力されたオブジェクトを `review_verify` に送信します。
+
+```js
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const bundle = JSON.parse(readFileSync("current.bundle.json", "utf8"));
+const requirements = readFileSync("approved-requirements.txt", "utf8");
+const selected = JSON.parse(readFileSync("selected-findings.json", "utf8"));
+if (bundle.requirements !== requirements)
+  throw new Error("Requirements changed");
+const prior = {
+  request_id: "previous-001",
+  result_sha256: sha256(readFileSync("prior-result.json")),
+  requirements_sha256: sha256(Buffer.from(requirements, "utf8")),
+  findings: selected.map(({ index, title, explanation }) => ({
+    index,
+    title,
+    explanation,
+  })),
+};
+if (bundle.request_id === prior.request_id)
+  throw new Error("Use a new request ID");
+const input = {
+  bundle,
+  prior,
+  prior_context_sha256: sha256(Buffer.from(JSON.stringify(prior), "utf8")),
+};
+process.stdout.write(JSON.stringify(input));
+```
+
+その場で返される応答の `verification` には `summary`、`assessments`、`new_findings`、`additional_evidence` が含まれます。評価状態は `not_present_in_current_evidence`、`still_present`、`insufficient_evidence` です。前の 2 状態には現在の証拠の有効な引用が必要で、引用がないか使えない場合は `insufficient_evidence` になります。Rebut が確認するのは、引用先の行が送信範囲内にあることです。証拠が評価を裏付けるかは、引用箇所と説明を照らし合わせて判断してください。この評価は過去の欠陥の修正を証明せず、自動的なマージ判定も行いません。返された結果をローカルに保存してください。タイムアウトや不確実な応答の後は、同じリクエスト ID とバックエンドで `review_status` を照会します。状態照会は本文の再取得や別の有料呼び出しの許可にはなりません。
+
 ## 更新とキー交換
 
 0.3.0 は[インストール](installation.md#codex-登録と更新)の段階的な順序で更新します。カスタムディレクトリを維持し、登録前に `config.toml` 全体をバックアップします。[インストールコマンド](installation.md#codex-登録と更新)を参照してください。
