@@ -42,7 +42,7 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
   try {
     const { tools } = await remote.listTools();
     for (const tool of tools) {
-      if (!["review", "review_status", "review_many", "review_resume", "review_ack"].includes(tool.name)) continue;
+      if (!["review", "review_status", "review_many", "review_resume", "review_ack", "review_verify"].includes(tool.name)) continue;
       server.registerTool(
         tool.name,
         {
@@ -81,9 +81,9 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
               };
             return await remote.callTool(
               { name: tool.name, arguments: args },
-              tool.name !== "review" && tool.name !== "review_many"
-                ? undefined
-                : { signal: extra.mcpReq.signal },
+              ["review", "review_many", "review_verify"].includes(tool.name)
+                ? { signal: extra.mcpReq.signal }
+                : undefined,
             );
           } catch {
             return {

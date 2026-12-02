@@ -1,6 +1,7 @@
 import {
   handleReview,
   handleReviewMany,
+  handleReviewVerify,
   handleReviewResume,
   handleReviewAck,
   ReviewAckSchema,
@@ -14,7 +15,7 @@ export { handleReview, sha256 } from "./service.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { ReviewInputSchema } from "./contracts.js";
+import { REVIEW_VERIFY_GUIDANCE, ReviewInputSchema, ReviewVerifyInputSchema } from "./contracts.js";
 import { ReviewManySchema, REVIEW_MANY_GUIDANCE } from "./review-many.js";
 import { Ledger } from "./ledger.js";
 import { validMonthlyStartDay } from "./budget-cycle.js";
@@ -208,6 +209,28 @@ export default {
       const handler = createMcpHandler(
         () => {
           const server = new McpServer({ name: "rebut", version: "0.7.3" });
+          const singleReview = async (
+            reviewHandler: typeof handleReview,
+            input: unknown,
+            signal: AbortSignal,
+          ) => {
+            try {
+              return await runReviewTool(reviewHandler, input, signal);
+            } catch (error) {
+              return {
+                isError: true,
+                ...toolResult(error instanceof ProviderKeyUnavailable
+                  ? {
+                      status: "provider_key_unavailable",
+                      message: "Configure the selected profile provider key on the Worker; query the original request ID before any paid invocation.",
+                    }
+                  : {
+                      status: "request_failed",
+                      message: "Request could not be completed. Query review_status with the same request_id before any further action.",
+                    }),
+              };
+            }
+          };
           server.registerTool(
             "review",
             {
@@ -215,29 +238,12 @@ export default {
                 "Review explicitly supplied frozen material once. Unknown results must not be retried with a new request ID.",
               inputSchema: ReviewInputSchema,
             },
-            async (input, extra) => {
-              try {
-                return await runReviewTool(handleReview, input, extra.mcpReq.signal);
-              } catch (error) {
-                if (error instanceof ProviderKeyUnavailable)
-                  return {
-                    isError: true,
-                    ...toolResult({
-                      status: "provider_key_unavailable",
-                      message:
-                        "Configure the selected profile provider key on the Worker; query the original request ID before any paid invocation.",
-                    }),
-                  };
-                return {
-                  isError: true,
-                  ...toolResult({
-                    status: "request_failed",
-                    message:
-                      "Request could not be completed. Query review_status with the same request_id before any further action.",
-                  }),
-                };
-              }
-            },
+            (input, extra) => singleReview(handleReview, input, extra.mcpReq.signal),
+          );
+          server.registerTool(
+            "review_verify",
+            { description: REVIEW_VERIFY_GUIDANCE, inputSchema: ReviewVerifyInputSchema },
+            (input, extra) => singleReview(handleReviewVerify, input, extra.mcpReq.signal),
           );
           server.registerTool(
             "review_many",

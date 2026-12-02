@@ -44,6 +44,48 @@ Worker D1에 `0005_carbon_interactions.sql`을 적용하고 `REBUT_CARBON_BACKGR
 3. `review_resume`에 원래 요청 ID와 입력 해시가 포함된 Carbon 단건 동결 번들을 전달합니다. 그룹으로 제출했다면 해당 Carbon 멤버의 공급자가 고정된 번들을 그대로 사용하세요. 같은 ID와 해시의 번들을 개별 수집해 보관할 수 있습니다. 아직 진행 중이거나 조회가 일시적으로 실패하면 같은 번들로 `review_resume`을 다시 호출하세요. 이 호출은 기존 Google 상호작용을 조회합니다.
 4. 최종 결과를 확인하고 보관한 뒤 Google에 저장된 상호작용을 지우려면 `review_ack`에 `request_id`를 전달합니다. D1에는 요청 메타데이터가 남습니다. Codex에서 `enabled_tools`를 사용한다면 `review_resume`과 `review_ack`를 목록에 추가하세요. 결과를 확인할 수 없는 `unknown` 요청의 Google 저장본을 지우려면 `discard_unverified: true`를 함께 지정하세요.
 
+## 선택형 후속 검증 (`review_verify`)
+
+`review_verify`는 로컬 모드와 업그레이드한 Worker에서 선택한 이전 지적사항을 현재 근거와 대조해요. 명시적으로 선택하는 새 유료 검토이며 일반 `review`는 그대로예요. 기존 Codex MCP 등록에서 `enabled_tools`를 제한한다면 `review_verify`를 추가하고 호스트를 재시작해 사용을 허용하세요. 선택한 프로필의 출력 토큰 한도와 예산 한도는 계속 적용돼요.
+
+`schema_version: 2`이며 공급자를 `openai` 또는 `anthropic`으로 고정한 새 `code` 번들을 준비하세요. Gemini는 지원하지 않아요. 필요하면 `rebut collect --output-schema 1`로 `result_format`을 생략하세요. 출력 스키마 1은 입력 스키마 1이라는 뜻이 아니에요. 승인된 요구사항 원문과 그 UTF-8 SHA-256을 정확히 유지하세요. 현재 `bundle.request_id`는 `prior.request_id`와 달라야 해요. 이전 ID는 여러 검증에서 재사용할 수 있는 호출자 참조이며 인증된 서버 이력이 아니에요.
+
+`{bundle, prior: {request_id, result_sha256, requirements_sha256, findings: [{index, title, explanation}]}, prior_context_sha256}`을 제출하세요. 이전 지적사항은 1–20개를 선택하며, 0부터 시작하는 0–99 범위의 인덱스가 서로 달라야 해요. 제목은 1–1,000자, 설명은 1–4,000자예요. `result_sha256`은 호출자가 저장한 이전 전체 결과를 고정하는 기준값이에요. 출처를 인증하거나 서버 측 결과 매핑을 만들거나 본문 재조회를 허용하지 않아요. 선택한 지적사항에서 비밀정보를 제거한 뒤 해시를 계산하고 제출하세요. 이전 소스와 전체 결과는 로컬에 보관하세요.
+
+값을 검증한 뒤 아래 필드 순서대로 ECMAScript `JSON.stringify`를 사용해 이전 맥락을 정규화하세요. 각 지적사항도 `index`, `title`, `explanation` 순서예요. 제출한 배열 순서를 유지하고 문자열 밖 공백 없는 JSON을 사용하며, 유니코드 정규화 없이 UTF-8로 인코딩하세요. 따옴표와 줄바꿈은 JavaScript의 이스케이프를 따르세요. 해당 바이트의 SHA-256이 `prior_context_sha256`이에요. 다음 Node.js 예시는 현재 번들, 변경하지 않은 승인 요구사항, 선택한 지적사항 배열, 로컬에 저장한 이전 전체 결과를 읽어요. 호출자 참조 `previous-001`은 필요에 맞게 바꾸세요. 출력 객체를 `review_verify`에 제출하세요.
+
+```js
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const bundle = JSON.parse(readFileSync("current.bundle.json", "utf8"));
+const requirements = readFileSync("approved-requirements.txt", "utf8");
+const selected = JSON.parse(readFileSync("selected-findings.json", "utf8"));
+if (bundle.requirements !== requirements)
+  throw new Error("Requirements changed");
+const prior = {
+  request_id: "previous-001",
+  result_sha256: sha256(readFileSync("prior-result.json")),
+  requirements_sha256: sha256(Buffer.from(requirements, "utf8")),
+  findings: selected.map(({ index, title, explanation }) => ({
+    index,
+    title,
+    explanation,
+  })),
+};
+if (bundle.request_id === prior.request_id)
+  throw new Error("Use a new request ID");
+const input = {
+  bundle,
+  prior,
+  prior_context_sha256: sha256(Buffer.from(JSON.stringify(prior), "utf8")),
+};
+process.stdout.write(JSON.stringify(input));
+```
+
+실시간 응답의 `verification`에는 `summary`, `assessments`, `new_findings`, `additional_evidence`가 들어 있어요. 평가 상태는 `not_present_in_current_evidence`, `still_present`, `insufficient_evidence`예요. 앞의 두 상태에는 현재 근거의 유효한 인용이 필요하며, 인용이 없거나 사용할 수 없으면 `insufficient_evidence`로 바뀌어요. Rebut은 인용한 줄이 제출 범위에 있는지 확인해요. 인용한 내용이 판정을 뒷받침하는지는 설명과 함께 직접 대조하세요. 이 평가는 과거 결함의 수정 사실을 증명하거나 자동 병합 판정을 내리지 않아요. 실시간 결과를 로컬에 저장하세요. 시간 초과나 불확실한 응답 뒤에는 같은 요청 ID와 백엔드로 `review_status`를 조회하세요. 상태 조회는 본문을 다시 제공하거나 다른 유료 호출을 허가하지 않아요.
+
 ## 업그레이드·키 교체
 
 0.3.0 업데이트는 [설치 안내](installation.md#codex-등록과-업데이트)의 단계별 순서를 따릅니다. 사용자 지정 디렉터리를 유지하고 등록 전 `config.toml` 전체를 백업하세요. [설치 명령](installation.md#codex-등록과-업데이트)을 따릅니다.

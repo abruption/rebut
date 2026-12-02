@@ -399,6 +399,7 @@ try {
     "review_many",
     "review_pair",
     "review_status",
+    "review_verify",
   ]);
   const result = await call("review", bundle);
   assert.equal(result.status, "completed");

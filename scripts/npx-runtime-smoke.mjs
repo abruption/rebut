@@ -160,7 +160,7 @@ export async function verifyNpxRuntime({ archive, directory, npm, env }) {
     });
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
-      ["review", "review_many", "review_pair", "review_status"],
+      ["review", "review_many", "review_pair", "review_status", "review_verify"],
     );
     console.log(`npx probe listed tools at ${elapsed()} ms`);
   } catch (error) {

@@ -89,6 +89,7 @@ it("source doctor handshakes with the fixture package version and preserves tool
     expect(await readFile(marker + ".network", "utf8")).toBe("0");
     expect(JSON.parse(doctor.stdout).localTools).toEqual([
       "review",
+      "review_verify",
       "review_status",
       "review_pair",
       "review_many",

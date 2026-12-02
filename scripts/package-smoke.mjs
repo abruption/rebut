@@ -189,6 +189,18 @@ try {
         return { content: [{ type: "text", text: "synthetic group status" }] };
       },
     );
+    fixture.registerTool(
+      "review_verify",
+      { inputSchema: fromJsonSchema({
+        type: "object",
+        properties: { bundle: { type: "object" } },
+        required: ["bundle"],
+      }) },
+      async (args) => {
+        calls.push({ name: "review_verify", args });
+        return { content: [{ type: "text", text: "synthetic verification status" }] };
+      },
+    );
     return fixture;
   });
   const shippedProfiles = JSON.parse(
@@ -272,6 +284,7 @@ try {
     "review_many",
     "review_pair",
     "review_status",
+    "review_verify",
   ]);
   const preferred = tools.tools.find(
     (tool) => tool.name === "review",
@@ -298,9 +311,16 @@ try {
     "MCP review_many forwarding",
   );
   assert.equal(groupResult.content[0]?.text, "synthetic group status");
+  const verification = { bundle: { request_id: "verification-1" } };
+  const verificationResult = await bounded(
+    client.callTool({ name: "review_verify", arguments: verification }),
+    "MCP review_verify forwarding",
+  );
+  assert.equal(verificationResult.content[0]?.text, "synthetic verification status");
   assert.deepEqual(calls, [
     { name: "review_status", args: { request_id: requestId } },
     { name: "review_many", args: group },
+    { name: "review_verify", args: verification },
   ]);
   assert(authenticatedRequests > 0);
   const closed = new Promise((resolve) => {
@@ -366,7 +386,7 @@ try {
   await bounded(client.connect(transport), "Local MCP initialize");
   assert.deepEqual(
     (await client.listTools()).tools.map((t) => t.name),
-    ["review", "review_status", "review_pair", "review_many"],
+    ["review", "review_verify", "review_status", "review_pair", "review_many"],
   );
   const bundle = {
     schema_version: 1,
@@ -589,6 +609,7 @@ try {
     assert.equal(health.mode, "local");
     assert.deepEqual(health.localTools, [
       "review",
+      "review_verify",
       "review_status",
       "review_pair",
       "review_many",

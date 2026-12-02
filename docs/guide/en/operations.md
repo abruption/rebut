@@ -42,6 +42,48 @@ Apply `0005_carbon_interactions.sql` to Worker D1 and set `REBUT_CARBON_BACKGROU
 3. Call `review_resume` with the original flat Carbon bundle and request ID, including the input hash. For a group, use the exact Carbon member’s provider-pinned bundle. You can keep an individually collected copy with the same ID and hash. If the review is pending or lookup is temporarily unavailable, call `review_resume` again with the same bundle. This only checks the existing Google interaction.
 4. After retrieving and saving the final result, call `review_ack` with `request_id` when you want to delete the stored Google interaction. D1 retains request metadata. If your Codex configuration uses `enabled_tools`, include `review_resume` and `review_ack`. To discard the Google copy of an unverified `unknown` result, explicitly pass `discard_unverified: true`.
 
+## Opt-in follow-up verification (`review_verify`)
+
+`review_verify` checks selected prior findings against current evidence in local mode and on an upgraded Worker. It is a new paid review that you select explicitly; ordinary `review` is unchanged. If an existing Codex MCP registration restricts `enabled_tools`, opt in by adding `review_verify` and restarting the host. The selected profile's output-token cap and budget limits still apply.
+
+Prepare a fresh `code` bundle with `schema_version: 2`, pinned to `openai` or `anthropic`; Gemini is not supported. Use `rebut collect --output-schema 1` as needed to omit `result_format` (output schema 1 does not mean input schema 1). Keep the exact same approved requirements and their UTF-8 SHA-256. The current `bundle.request_id` must differ from `prior.request_id`. Prior IDs are caller references that may be reused in multiple verifications, not authenticated server history.
+
+Submit `{bundle, prior: {request_id, result_sha256, requirements_sha256, findings: [{index, title, explanation}]}, prior_context_sha256}`. Select 1–20 prior findings with unique zero-based indices from 0–99; titles are 1–1,000 characters and explanations 1–4,000. `result_sha256` anchors the complete prior result saved by the caller; it does not authenticate its provenance, create a server-side result map, or enable body replay. Remove secrets from the selected finding text before hashing and submitting it. Keep prior source and the complete result local.
+
+After validating the values, build the canonical prior context with ECMAScript `JSON.stringify` in exactly the field order shown below, including each finding's `index`, `title`, `explanation` order. Preserve the submitted array order, use compact JSON with no whitespace outside strings, encode as UTF-8 without Unicode normalization, and use JavaScript's quote/newline escaping. SHA-256 of those bytes is `prior_context_sha256`. This Node.js example reads a current bundle, the unchanged approved requirements, a selected-findings array, and the complete locally saved prior result; replace the caller reference `previous-001` as needed. Submit the emitted object to `review_verify`.
+
+```js
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const bundle = JSON.parse(readFileSync("current.bundle.json", "utf8"));
+const requirements = readFileSync("approved-requirements.txt", "utf8");
+const selected = JSON.parse(readFileSync("selected-findings.json", "utf8"));
+if (bundle.requirements !== requirements)
+  throw new Error("Requirements changed");
+const prior = {
+  request_id: "previous-001",
+  result_sha256: sha256(readFileSync("prior-result.json")),
+  requirements_sha256: sha256(Buffer.from(requirements, "utf8")),
+  findings: selected.map(({ index, title, explanation }) => ({
+    index,
+    title,
+    explanation,
+  })),
+};
+if (bundle.request_id === prior.request_id)
+  throw new Error("Use a new request ID");
+const input = {
+  bundle,
+  prior,
+  prior_context_sha256: sha256(Buffer.from(JSON.stringify(prior), "utf8")),
+};
+process.stdout.write(JSON.stringify(input));
+```
+
+A live response's `verification` contains `summary`, `assessments`, `new_findings`, and `additional_evidence`. Assessment statuses are `not_present_in_current_evidence`, `still_present`, or `insufficient_evidence`. The first two require usable citations to current evidence; absent or unusable citations become `insufficient_evidence`. Rebut checks the submitted line ranges. Compare the citation and explanation yourself to judge whether the evidence supports the assessment. These assessments do not prove a historical repair or give an automated merge verdict. Save the live result locally: after timeout or uncertainty, query `review_status` with the same request ID and backend. Status lookup does not replay the body or authorize another paid call.
+
 ## Upgrades and key rotation
 
 For 0.3.0, follow the staged order in [installation](installation.md#codex-registration-and-updates). Retain custom directories and back up all of `config.toml` before registration. See [installation commands](installation.md#codex-registration-and-updates).
