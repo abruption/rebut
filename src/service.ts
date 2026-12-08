@@ -187,10 +187,11 @@ async function loadProviderKey(
           gemini: env.GEMINI_API_KEY,
         }[provider];
   } catch {
+    checkAbort(options);
     throw new ProviderKeyUnavailable();
   }
-  if (!apiKey) throw new ProviderKeyUnavailable();
   checkAbort(options);
+  if (!apiKey) throw new ProviderKeyUnavailable();
   return apiKey;
 }
 
