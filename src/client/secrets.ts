@@ -1,5 +1,6 @@
 import type { Provider } from "../contracts.js";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { homedir } from "node:os";
 import { dirname, delimiter, join } from "node:path";
 import { providerEnvName, type Settings } from "./settings.js";
@@ -18,62 +19,134 @@ export function validateToken(token: string): string {
   if (!/^[\x21-\x7e]{32,512}$/.test(token)) throw new Error("TOKEN_INVALID");
   return token;
 }
-function keychain(
+const HELPER_OUTPUT_LIMIT = 8192;
+
+async function credentialOutput(
+  executable: string,
+  args: string[],
+  input: string,
+  timeoutMs: number,
+  unavailable: string,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+): Promise<string> {
+  if (signal?.aborted) throw new Error(unavailable);
+  // On POSIX, helpers may themselves be wrappers around another executable.
+  // Isolate that process group so abort also closes inherited pipes.
+  const processGroup = process.platform !== "win32";
+  let child;
+  try {
+    child = spawn(executable, args, {
+      env,
+      detached: processGroup,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch {
+    throw new Error(unavailable);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let failed = false;
+    const stop = () => {
+      if (failed) return;
+      failed = true;
+      if (processGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // The group may have already exited.
+          child.kill("SIGKILL");
+        }
+      } else {
+        child.kill("SIGKILL");
+      }
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    const listening = signal && addAbortListener(signal, stop);
+    child.on("error", stop);
+    child.stdin.on("error", stop);
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > HELPER_OUTPUT_LIMIT) stop();
+      else chunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > HELPER_OUTPUT_LIMIT) stop();
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      listening?.[Symbol.dispose]();
+      if (failed || status !== 0) reject(new Error(unavailable));
+      else resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    child.stdin.end(input);
+  });
+}
+
+async function keychain(
   action: "load" | "store",
   value?: string,
   role: "review" | "admin" | "provider" = "review",
   provider: Provider = "openai",
-): string | undefined {
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   if (process.platform !== "darwin") throw new Error("KEYCHAIN_UNSUPPORTED");
-  const result = spawnSync(
+  const stdout = await credentialOutput(
     "/usr/bin/osascript",
     ["-l", "JavaScript", "-e", KEYCHAIN],
-    {
-      input: JSON.stringify({
-        action,
-        service: "com.abruption.rebut",
-        account:
-          role === "provider"
-            ? `${provider}-api-key`
-            : role === "admin"
-              ? "codex-mcp-admin"
-              : "codex-mcp-bearer",
-        ...(value ? { value } : {}),
-      }),
-      encoding: "utf8",
-      timeout: 20000,
-      maxBuffer: 8192,
-    },
+    JSON.stringify({
+      action,
+      service: "com.abruption.rebut",
+      account:
+        role === "provider"
+          ? `${provider}-api-key`
+          : role === "admin"
+            ? "codex-mcp-admin"
+            : "codex-mcp-bearer",
+      ...(value ? { value } : {}),
+    }),
+    20000,
+    "KEYCHAIN_UNAVAILABLE",
+    signal,
   );
-  if (result.error || result.status !== 0)
-    throw new Error("KEYCHAIN_UNAVAILABLE");
   let parsed;
   try {
-    parsed = JSON.parse(result.stdout);
+    parsed = JSON.parse(stdout);
   } catch {
     throw new Error("KEYCHAIN_UNAVAILABLE");
   }
-  if (parsed.status !== 0) throw new Error("KEYCHAIN_UNAVAILABLE");
-  return action === "load" ? validateToken(parsed.value) : undefined;
+  if (parsed?.status !== 0) throw new Error("KEYCHAIN_UNAVAILABLE");
+  return action === "load" ? validateToken(typeof parsed.value === "string" ? parsed.value : "") : undefined;
 }
 export async function storeToken(
   token: string,
   settings: Settings,
   role: "review" | "admin" | "provider" = "review",
   provider: Provider = settings.provider ?? "openai",
+  signal?: AbortSignal,
 ): Promise<void> {
   validateToken(token);
   if (settings.secretStore !== "keychain")
     throw new Error("TOKEN_STORAGE_REQUIRES_KEYCHAIN");
-  keychain("store", token, role, provider);
-  if (keychain("load", undefined, role, provider) !== token)
+  await keychain("store", token, role, provider, signal);
+  if ((await keychain("load", undefined, role, provider, signal)) !== token)
     throw new Error("KEYCHAIN_READBACK_FAILED");
 }
 export async function loadToken(
   settings: Settings,
   role: "review" | "admin" | "provider" = "review",
   provider: Provider = settings.provider ?? "openai",
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw new Error("CREDENTIAL_LOOKUP_ABORTED");
   if (settings.secretStore === "env")
     return validateToken(
       (role === "provider"
@@ -83,14 +156,14 @@ export async function loadToken(
           : process.env.REBUT_TOKEN) || "",
     );
   if (settings.secretStore === "keychain")
-    return keychain("load", undefined, role, provider)!;
+    return (await keychain("load", undefined, role, provider, signal))!;
   const executable = process.env.REBUT_BW_GET || "bw-get";
   const providerItem = {
     openai: settings.vaultwardenApiKeyItem ?? "Rebut — OpenAI API Key",
     anthropic: settings.vaultwardenAnthropicApiKeyItem ?? "Rebut — Anthropic API Key",
     gemini: settings.vaultwardenGeminiApiKeyItem ?? "Rebut — Gemini API Key",
   };
-  const result = spawnSync(
+  const stdout = await credentialOutput(
     executable,
     [
       role === "provider"
@@ -99,22 +172,18 @@ export async function loadToken(
           ? settings.vaultwardenAdminItem
           : settings.vaultwardenItem,
     ],
+    "",
+    30000,
+    "VAULTWARDEN_UNAVAILABLE",
+    signal,
     {
-      input: "",
-      encoding: "utf8",
-      timeout: 30000,
-      maxBuffer: 8192,
-      env: {
-        ...process.env,
-        PATH: [
-          dirname(process.execPath),
-          join(homedir(), ".local", "bin"),
-          process.env.PATH || "",
-        ].join(delimiter),
-      },
+      ...process.env,
+      PATH: [
+        dirname(process.execPath),
+        join(homedir(), ".local", "bin"),
+        process.env.PATH || "",
+      ].join(delimiter),
     },
   );
-  if (result.error || result.status !== 0)
-    throw new Error("VAULTWARDEN_UNAVAILABLE");
-  return validateToken(result.stdout.trim());
+  return validateToken(stdout.trim());
 }

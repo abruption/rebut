@@ -746,7 +746,7 @@ export async function runCli(args: string[]): Promise<void> {
       ? withLocal((runtime) => runtime.profiles.list())
       : listProfiles({
           endpoint: settings.endpoint!,
-          loadToken: () => loadToken(settings),
+          loadToken: (signal?: AbortSignal) => loadToken(settings, "review", undefined, signal),
         });
   }
   async function preferred(explicitProfile?: string, client?: McpClient) {
@@ -817,7 +817,7 @@ export async function runCli(args: string[]): Promise<void> {
         await workerBudget(
           {
             endpoint: settings.endpoint,
-            loadToken: () => loadToken(settings, "admin"),
+            loadToken: (signal) => loadToken(settings, "admin", undefined, signal),
           },
           day,
         ),
@@ -839,8 +839,8 @@ export async function runCli(args: string[]): Promise<void> {
     output(
       await profileCommand(rest, {
         endpoint: settings.endpoint,
-        loadReviewToken: () => loadToken(settings),
-        loadAdminToken: () => loadToken(settings, "admin"),
+        loadReviewToken: (signal) => loadToken(settings, "review", undefined, signal),
+        loadAdminToken: (signal) => loadToken(settings, "admin", undefined, signal),
       }),
     );
     return;
@@ -960,7 +960,7 @@ export async function runCli(args: string[]): Promise<void> {
       }
       const mcpClient = await connectRemote({
         endpoint: settings.endpoint!,
-        loadToken: () => loadToken(settings),
+        loadToken: (signal?: AbortSignal) => loadToken(settings, "review", undefined, signal),
       });
       try {
         report.remoteTools = (await mcpClient.listTools()).tools.map(
@@ -977,7 +977,7 @@ export async function runCli(args: string[]): Promise<void> {
     throw new CliError("Set the Worker endpoint first.");
   const remote = {
     endpoint: settings.endpoint!,
-    loadToken: () => loadToken(settings),
+    loadToken: (signal?: AbortSignal) => loadToken(settings, "review", undefined, signal),
   };
   if (command === "mcp") {
     const parsed = options(rest, { client: { type: "string" } });
