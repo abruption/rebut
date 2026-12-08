@@ -128,7 +128,7 @@ async function withRequest<T>(
         }, REQUEST_TIMEOUT_MS);
       }),
       (async () => {
-        const token = await options.loadToken();
+        const token = await options.loadToken(controller.signal);
         const result = await run(
           async (path, { method = "GET", body, allowMissingRoute } = {}) => {
             checkDeadline();
@@ -347,8 +347,8 @@ export type ProfileCommandDependencies =
   | { registry: import("../profiles.js").ProfileRegistry }
   | {
       endpoint: string;
-      loadReviewToken: () => Promise<string>;
-      loadAdminToken: () => Promise<string>;
+      loadReviewToken: (signal?: AbortSignal) => Promise<string>;
+      loadAdminToken: (signal?: AbortSignal) => Promise<string>;
     };
 
 export async function profileCommand(

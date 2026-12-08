@@ -180,6 +180,59 @@ describe("npm remote connection", () => {
       await client.close();
     }
   });
+  it.each(["legacy", "auto"] as const)(
+    "cancels one %s credential lookup without dispatching its review",
+    async (negotiation) => {
+      const f = fixture();
+      let blockNextLookup = false;
+      let enter!: () => void;
+      let stop!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const stopped = new Promise<void>((resolve) => {
+        stop = resolve;
+      });
+      const loadToken = vi.fn(async (signal?: AbortSignal) => {
+        if (!blockNextLookup) return options.loadToken();
+        blockNextLookup = false;
+        enter();
+        return new Promise<string>((_, reject) => {
+          signal!.addEventListener("abort", () => {
+            stop();
+            reject(Error("Synthetic lookup was cancelled"));
+          }, { once: true });
+        });
+      });
+      const client = await connectRemote({ ...options, loadToken }, negotiation);
+      loadToken.mockClear();
+      const cancellation = new AbortController();
+      try {
+        blockNextLookup = true;
+        const review = client.callTool({
+          name: "review",
+          arguments: { request_id: "cancel-during-auth" },
+        }, { signal: cancellation.signal });
+        const rejected = expect(review).rejects.toThrow();
+        await entered;
+        await client.callTool({
+          name: "review_status",
+          arguments: { request_id: "cancel-during-auth" },
+        });
+        cancellation.abort();
+        await rejected;
+        await stopped;
+        expect(loadToken).toHaveBeenCalledTimes(2);
+        expect(f.calls).toEqual([{
+          name: "review_status",
+          args: { request_id: "cancel-during-auth" },
+        }]);
+      } finally {
+        cancellation.abort();
+        await client.close();
+      }
+    },
+  );
   it.each([401, 403, 302, 500])(
     "does not retry status %s or disclose response text",
     async (status) => {

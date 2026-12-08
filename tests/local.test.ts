@@ -395,6 +395,72 @@ it("serves genuine local MCP tools and metadata without a provider key", async (
       await server.close();
     }
   }));
+it.skipIf(process.platform === "win32")(
+  "serves metadata while a helper waits and aborts before any provider dispatch",
+  async () => fixture(async (directory) => {
+    const root = join(directory, "..");
+    const helper = join(root, "credential-helper");
+    const started = join(root, "started.json");
+    await writeFile(helper, `#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
+writeFileSync(${JSON.stringify(started)}, JSON.stringify({
+  pid: process.pid,
+  item: process.argv[2],
+}));
+setTimeout(() => process.exit(73), 4000);
+`, { mode: 0o700 });
+    const saved = process.env.REBUT_BW_GET;
+    process.env.REBUT_BW_GET = helper;
+    const configured = {
+      ...settings(),
+      secretStore: "vaultwarden" as const,
+      vaultwardenApiKeyItem: "synthetic openai item",
+    };
+    const fetcher = successfulFetch();
+    const runtime = await openLocalRuntime(configured, { directory, fetcher });
+    const server = await localMcpServer(runtime, configured);
+    const client = new Client({ name: "local-credential-test", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const cancellation = new AbortController();
+    try {
+      await Promise.all([client.connect(a), server.connect(b)]);
+      const bundle = await input("credential-cancelled");
+      const review = client.callTool({ name: "review", arguments: bundle }, {
+        signal: cancellation.signal,
+      });
+      void review.catch(() => {});
+      let pid: number | undefined;
+      await vi.waitFor(async () => {
+        const state = JSON.parse(await readFile(started, "utf8"));
+        expect(state.item).toBe("synthetic openai item");
+        expect(Number.isInteger(state.pid)).toBe(true);
+        pid = state.pid;
+      });
+      const status = await client.callTool({
+        name: "review_status",
+        arguments: { request_id: bundle.request_id },
+      }, { timeout: 1000 });
+      expect(JSON.parse((status.content[0] as { text: string }).text))
+        .toMatchObject({ backend: "local", status: "not_found" });
+      expect(() => process.kill(pid!, 0)).not.toThrow();
+
+      cancellation.abort();
+      await expect(review).rejects.toThrow();
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+      });
+      expect(await runtime.status(bundle.request_id)).toEqual({ status: "not_found" });
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      cancellation.abort();
+      await client.close();
+      await runtime.close();
+      await server.close();
+      if (saved === undefined) delete process.env.REBUT_BW_GET;
+      else process.env.REBUT_BW_GET = saved;
+    }
+  }),
+);
 it.each([1, 2])(
   "handles local pair admission at concurrency %i and preserves stable IDs",
   async (maxConcurrent) =>

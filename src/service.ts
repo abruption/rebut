@@ -43,7 +43,7 @@ export interface ReviewEnvironment {
   REBUT_CARBON_BACKGROUND?: string;
 }
 export interface ReviewExecutionOptions {
-  loadApiKey?: (provider: Provider) => Promise<string>;
+  loadApiKey?: (provider: Provider, signal?: AbortSignal) => Promise<string>;
   fetcher?: typeof fetch;
   signal?: AbortSignal;
 }
@@ -180,17 +180,18 @@ async function loadProviderKey(
   let apiKey: string | undefined;
   try {
     apiKey = options.loadApiKey
-      ? await options.loadApiKey(provider)
+      ? await options.loadApiKey(provider, options.signal)
       : {
           openai: env.OPENAI_API_KEY,
           anthropic: env.ANTHROPIC_API_KEY,
           gemini: env.GEMINI_API_KEY,
         }[provider];
   } catch {
+    checkAbort(options);
     throw new ProviderKeyUnavailable();
   }
-  if (!apiKey) throw new ProviderKeyUnavailable();
   checkAbort(options);
+  if (!apiKey) throw new ProviderKeyUnavailable();
   return apiKey;
 }
 

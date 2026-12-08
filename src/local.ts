@@ -107,7 +107,7 @@ export async function openLocalRuntime(
   options: {
     directory?: string;
     fetcher?: typeof fetch;
-    loadApiKey?: (provider: Provider) => Promise<string>;
+    loadApiKey?: (provider: Provider, signal?: AbortSignal) => Promise<string>;
   } = {},
 ) {
   const config = await localConfig(settings);
@@ -215,7 +215,7 @@ export async function openLocalRuntime(
       fetcher: providerFetch,
       loadApiKey:
         options.loadApiKey ??
-        ((provider) => loadToken(settings, "provider", provider)),
+        ((provider, signal) => loadToken(settings, "provider", provider, signal)),
       signal: AbortSignal.any([shutdown.signal, ...(signal ? [signal] : [])]),
     });
     active.add(work);
