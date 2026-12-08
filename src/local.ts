@@ -107,7 +107,7 @@ export async function openLocalRuntime(
   options: {
     directory?: string;
     fetcher?: typeof fetch;
-    loadApiKey?: (provider: Provider, signal?: AbortSignal) => Promise<string>;
+    loadApiKey?: (provider: Provider) => Promise<string>;
   } = {},
 ) {
   const config = await localConfig(settings);
@@ -211,12 +211,16 @@ export async function openLocalRuntime(
     signal?: AbortSignal,
   ) {
     if (shutdown.signal.aborted) throw Error("LOCAL_RUNTIME_CLOSED");
+    const reviewSignal = AbortSignal.any([
+      shutdown.signal,
+      ...(signal ? [signal] : []),
+    ]);
     const work = handler(raw, PRINCIPAL, env, {
       fetcher: providerFetch,
       loadApiKey:
         options.loadApiKey ??
-        ((provider, signal) => loadToken(settings, "provider", provider, signal)),
-      signal: AbortSignal.any([shutdown.signal, ...(signal ? [signal] : [])]),
+        ((provider) => loadToken(settings, "provider", provider, reviewSignal)),
+      signal: reviewSignal,
     });
     active.add(work);
     try {
