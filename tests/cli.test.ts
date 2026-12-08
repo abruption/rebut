@@ -18,6 +18,24 @@ import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { ReviewInputSchema, inputHash } from "../src/contracts.js";
 const fixtureToken = "synthetic-test-bearer-value-not-real-123456789";
+it("reports protected collection without writing a bundle or exposing paths", async () =>
+  fixture(async (dir) => {
+    await writeFile(join(dir, "sample.ts"), "SYNTHETIC_PRIVATE_CONTENT");
+    await writeFile(join(dir, ".npmrc"), "SYNTHETIC_PRIVATE_CONTENT");
+    const args = ["collect", "--root", dir, "--request-id", "protected", "--requirements", "Check", "--", "sample.ts", ".npmrc"];
+    const result = cli(dir, args);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Collection blocked: the root or a selected path matches the protected source policy.");
+    expect(result.stderr).not.toContain(".npmrc");
+    expect(result.stderr).not.toContain("SYNTHETIC_PRIVATE_CONTENT");
+    const script = spawnSync(process.execPath, ["--import", "tsx", "scripts/collect.ts", dir, "protected", "Check", "sample.ts", ".npmrc"], { encoding: "utf8" });
+    expect(script.status).toBe(1);
+    expect(script.stdout).toBe("");
+    expect(script.stderr).toContain("Collection blocked: the root or a selected path matches the protected source policy.");
+    expect(script.stderr).not.toContain(".npmrc");
+    expect(script.stderr).not.toContain("SYNTHETIC_PRIVATE_CONTENT");
+  }));
 async function fixture(run: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "codex-rebut-cli-"));
   try {

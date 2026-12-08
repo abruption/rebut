@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { collect } from "../src/client/collector.js";
+import { collect, ProtectedSourceError } from "../src/client/collector.js";
 export { collect, redact } from "../src/client/collector.js";
 async function main() {
   const [root, id, requirements, ...files] = process.argv.slice(2);
@@ -14,9 +14,11 @@ async function main() {
   );
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main().catch(() => {
+  main().catch((error: unknown) => {
     process.stderr.write(
-      "Collection failed: check explicit paths, sizes, source type, and request fields.\n",
+      error instanceof ProtectedSourceError
+        ? error.message + "\n"
+        : "Collection failed: check explicit paths, sizes, source type, and request fields.\n",
     );
     process.exitCode = 1;
   });

@@ -10,7 +10,38 @@ import {
   type ReviewResultFormat,
 } from "../contracts.js";
 const forbidden =
-  /(^|\/)(\.git|node_modules|\.env(?:\..*)?|\.dev\.vars.*|\.ssh|\.aws|\.config|.*\.(pem|key|p12|pfx|sqlite|db)|(?:credentials|secrets|id_rsa|id_ed25519)(?:\..*)?)$/i;
+  /^(?:\.git|node_modules|\.env(?:\..*)?|\.dev\.vars.*|\.config|.*\.(pem|key|p12|pfx|sqlite|db)|(?:credentials|secrets|id_rsa|id_ed25519)(?:\..*)?)$/i;
+const credentialFiles = new Set([
+  ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarnrc.yaml", ".pypirc", "pip.conf",
+  "pip.ini", ".netrc", "_netrc", ".gitconfig", ".git-credentials", ".gitcookies",
+  "kubeconfig", ".vault-token", ".terraformrc", "terraform.rc",
+]);
+const credentialDirectories = new Set([
+  ".aws", ".ssh", ".docker", ".kube", ".azure", ".gcloud", ".gnupg", ".terraform.d",
+]);
+const credentialConfigDirectories = new Set(["gcloud", "gh", "git", "pip"]);
+export class ProtectedSourceError extends Error {
+  constructor() {
+    super("Collection blocked: the root or a selected path matches the protected source policy.");
+  }
+}
+function preflight(files: string[]) {
+  for (const relative of files) {
+    if (!safePath(relative)) throw new Error("Disallowed source path");
+    const parts = relative.toLowerCase().split("/");
+    if (
+      parts.some((part) => {
+        // Win32 file paths may contain trailing dots/spaces or name a stream.
+        const name = process.platform === "win32"
+          ? part.split(":", 1)[0]!.replace(/[. ]+$/, "")
+          : part;
+        return forbidden.test(name) || credentialFiles.has(name) ||
+          credentialDirectories.has(name);
+      })
+    )
+      throw new ProtectedSourceError();
+  }
+}
 export function redact(text: string): string {
   return text
     .replace(
@@ -28,13 +59,6 @@ export function redact(text: string): string {
     );
 }
 async function readSafe(root: string, relative: string) {
-  if (
-    !safePath(relative) ||
-    relative
-      .split("/")
-      .some((_, i, a) => forbidden.test(a.slice(0, i + 1).join("/")))
-  )
-    throw new Error("Disallowed source path");
   const parts = relative.split("/");
   let current = root;
   for (const part of parts) {
@@ -95,7 +119,18 @@ export async function collect(
     throw new Error("Collection exceeds input limits");
   if (new Set(files).size !== files.length)
     throw new Error("Duplicate source paths");
+  preflight(files);
   const canonicalRoot = await realpath(root);
+  // Reject .config itself while allowing an ordinary project below it.
+  const rootParts = canonicalRoot.toLowerCase().split(path.sep);
+  if (
+    rootParts.at(-1) === ".config" ||
+    rootParts.some((part, index) =>
+      part === ".git" || credentialDirectories.has(part) ||
+      (rootParts[index - 1] === ".config" && credentialConfigDirectories.has(part))
+    )
+  )
+    throw new ProtectedSourceError();
   const material = {
     schema_version: 2 as const,
     provider,

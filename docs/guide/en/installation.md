@@ -135,6 +135,8 @@ Compare the report with the approved criteria and the evidence you sent. Keep a 
 
 Name the files you want the reviewer to see. The collector rejects unsafe files, symlinks, FIFOs, and binaries, and masks common secret patterns. Inspect the bundle before sending it. `review` starts a paid call. `status` fetches metadata. Save the first response. Status lookups cannot return the review body.
 
+Collection blocks the entire selection if the resolved root or a selected file path contains protected credential-bearing names, including `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.gitconfig`, `.docker`, `.kube` and cloud credential directories. Matching is case-insensitive; this is not a complete secret detector. To review a configuration example, manually create a separately named `npm-registry-example.txt` containing only placeholders, inspect it, and explicitly select it. Never rename or copy real credentials into it. Collection alone does not submit a review; manually assembled bundles are outside this collection policy.
+
 Run a paid review only when the user explicitly requests one. Once the response is `completed`, compare the returned model and input hash with the frozen bundle and profile. Check each finding against the source. Give independent reviewers the same material and keep their results separate. After a timeout or `unknown` response, check the original ID on the same backend. Do not retry with a new ID. See [recovery](operations.md#unknown-recovery).
 
 ### Run your first Gemini review
