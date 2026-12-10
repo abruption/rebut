@@ -828,6 +828,18 @@ it("plain doctor does not initialize SQLite and collection binds an explicit pro
     expect(cli(dir, ["set", "provider", "anthropic"]).status).toBe(0);
     expect(cli(dir, ["set", "model", "missing-default-model"]).status).toBe(0);
     expect(cli(dir, ["set", "reasoning", "high"]).status).toBe(0);
+    const stale = cli(dir, [
+      "collect",
+      "--root", dir,
+      "--request-id", "stale-default",
+      "--requirements", "Check",
+      "--", "pin.ts",
+    ]);
+    expect(stale.status).toBe(1);
+    expect(stale.stdout).toBe("");
+    expect(stale.stderr).toContain(
+      "Model and reasoning must match exactly one enabled profile; select an explicit profile.",
+    );
     const explicit = cli(dir, [
       "collect",
       "--root",
@@ -847,7 +859,7 @@ it("plain doctor does not initialize SQLite and collection binds an explicit pro
       provider: "openai",
       profile: "astra-medium",
     });
-  }));
+  }), 30_000);
 
 it("answers command and subcommand help before loading even invalid settings", async () =>
   fixture(async (dir) => {
