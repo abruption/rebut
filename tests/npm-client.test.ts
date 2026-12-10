@@ -75,7 +75,7 @@ const options = {
 
 function fixture(
   delayMs = 0,
-  review?: (input: ReviewInput) => Promise<typeof result>,
+  review?: (input: ReviewInput) => Promise<{ content: typeof result.content }>,
   supportsMany = false,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
@@ -87,13 +87,12 @@ function fixture(
         name,
         {
           description: `Remote ${name}`,
-          inputSchema: fromJsonSchema<Record<string, unknown>>(
+          inputSchema:
             review && name === "review"
-              ? { ...schema, additionalProperties: true }
-              : schema,
-          ),
+              ? ReviewInputSchema
+              : fromJsonSchema<Record<string, unknown>>(schema),
         },
-        async (args) => {
+        async (args: Record<string, unknown>) => {
           calls.push({ name, args });
           if (review && name === "review")
             return review(ReviewInputSchema.parse(args));
@@ -571,8 +570,16 @@ describe("npm stdio bridge", () => {
       await running;
     }
   });
-  it("keeps status available while blocking new reviews with an unavailable preference", async () => {
-    const f = fixture();
+  it("forwards frozen reviews and status despite an unavailable shared preference", async () => {
+    const rejected = {
+      content: [{
+        type: "text" as const,
+        text: JSON.stringify({ status: "profile_not_allowed" }),
+      }],
+    };
+    const f = fixture(0, async (input) =>
+      input.profile === "missing-profile" ? rejected : result,
+    );
     const [local, serverSide] = InMemoryTransport.createLinkedPair();
     stdio.transport = serverSide;
     const ready = new Promise<void>((resolve) => {
@@ -583,29 +590,63 @@ describe("npm stdio bridge", () => {
     const client = new Client({ name: "synthetic-host", version: "1" });
     await client.connect(local);
     try {
-      expect((await client.listTools()).tools.map((t) => t.name)).toEqual([
+      const tools = (await client.listTools()).tools;
+      expect(tools.map((t) => t.name)).toEqual([
         "review",
         "review_status",
         "review_pair",
       ]);
-      expect(
-        (
-          await client.callTool({
-            name: "review",
-            arguments: { request_id: "new" },
-          })
-        ).isError,
-      ).toBe(true);
+      expect(tools.find((tool) => tool.name === "review")?.description).toContain(
+        "The shared review preference is unavailable.",
+      );
+      const bundle: ReviewInput = {
+        schema_version: 2,
+        provider: "anthropic",
+        request_id: "original-review",
+        profile: "claude-medium",
+        task_kind: "code",
+        requirements: "Frozen requirements\nAC-1: Keep order.",
+        files: [{ path: "src/example.ts", start_line: 7, content: "const value = 1;\n" }],
+        diff: "+const value = 1;\n",
+        input_sha256: "",
+        result_format: { version: 2, criterion_ids: ["AC-1"] },
+      };
+      bundle.input_sha256 = await inputHash(bundle);
+      const review = (input: ReviewInput) =>
+        client.callTool({ name: "review", arguments: input });
+      const { profile: _profile, ...missingProfile } = bundle;
+      expect((await client.callTool({
+        name: "review", arguments: missingProfile,
+      })).isError).toBe(true);
       expect(f.calls).toHaveLength(0);
+      expect(await review(bundle)).toEqual(remoteResult);
+      // Duplicates must reach the Worker rather than be cached or reidentified here.
+      expect(await review(bundle)).toEqual(remoteResult);
+      const invalid = {
+        ...bundle,
+        request_id: "invalid-review",
+        profile: "missing-profile",
+      };
+      expect(await review(invalid)).toEqual({
+        ...rejected,
+        _meta: { "io.modelcontextprotocol/serverInfo": { name: "synthetic", version: "1" } },
+      });
       expect(
         await client.callTool({
           name: "review_status",
-          arguments: { request_id: "original" },
+          arguments: { request_id: bundle.request_id },
         }),
       ).toEqual(remoteResult);
       expect(f.calls).toEqual([
-        { name: "review_status", args: { request_id: "original" } },
+        { name: "review", args: bundle },
+        { name: "review", args: bundle },
+        { name: "review", args: invalid },
+        { name: "review_status", args: { request_id: bundle.request_id } },
       ]);
+      expect(f.requests.length).toBeGreaterThan(0);
+      expect(f.requests.every(({ headers }) =>
+        headers.get("authorization") === "Bearer synthetic-not-a-credential",
+      )).toBe(true);
     } finally {
       await client.close();
       await running;
