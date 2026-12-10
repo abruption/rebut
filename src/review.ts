@@ -169,6 +169,69 @@ function providerMaterial(input: ReviewInput): string {
   return JSON.stringify({ ...material, ...hints });
 }
 
+// Decode only the new-side unified diff header, leaving plain headers unchanged.
+function diffHeaderPath(raw: string): string | undefined {
+  let name: string;
+  if (raw.startsWith('"')) {
+    const bytes: number[] = [];
+    const encoder = new TextEncoder();
+    const escapes: Record<string, number> = {
+      a: 7,
+      b: 8,
+      t: 9,
+      n: 10,
+      v: 11,
+      f: 12,
+      r: 13,
+      '"': 34,
+      "\\": 92,
+    };
+    let i = 1;
+    let closed = false;
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      if (ch === '"') {
+        i++;
+        closed = true;
+        break;
+      }
+      if (ch === "\\") {
+        const escape = raw[i + 1] ?? "";
+        if (Object.hasOwn(escapes, escape)) {
+          bytes.push(escapes[escape]!);
+          i += 2;
+        } else {
+          const octal = raw.slice(i + 1, i + 4);
+          if (!/^[0-3][0-7]{2}$/.test(octal)) return undefined;
+          bytes.push(Number.parseInt(octal, 8));
+          i += 4;
+        }
+      } else {
+        const cp = raw.codePointAt(i)!;
+        if (cp < 0x20 || cp === 0x7f || (cp >= 0xd800 && cp <= 0xdfff))
+          return undefined;
+        const literal = String.fromCodePoint(cp);
+        bytes.push(...encoder.encode(literal));
+        i += literal.length;
+      }
+    }
+    if (!closed || (i < raw.length && raw[i] !== "\t")) return undefined;
+    try {
+      name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        Uint8Array.from(bytes),
+      );
+    } catch {
+      return undefined;
+    }
+  } else {
+    name = raw.split("\t")[0]!;
+  }
+  const candidate = name.replace(/^b\//, "");
+  return candidate !== "/dev/null" && safePath(candidate)
+    ? candidate
+    : undefined;
+}
+
 function evidenceRanges(
   input: ReviewInput,
 ): Map<string, Array<[number, number]>> {
@@ -194,22 +257,17 @@ function evidenceRanges(
       oldRemaining = newRemaining = 0;
     }
     if (line.startsWith("+++ ") && oldRemaining === 0 && newRemaining === 0) {
-      const candidate = line.slice(4).split("\t")[0]!.replace(/^b\//, "");
-      path =
-        safePath(candidate) && candidate !== "/dev/null"
-          ? candidate
-          : undefined;
+      path = diffHeaderPath(line.slice(4));
     } else if (line.startsWith("@@ ")) {
       const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
       oldRemaining = match ? Number(match[2] ?? 1) : 0;
       newRemaining = match ? Number(match[4] ?? 1) : 0;
       nextLine = match ? Number(match[3]) : 0;
     } else if (
-      path &&
       (line.startsWith(" ") || line.startsWith("+")) &&
       newRemaining > 0
     ) {
-      if (Number.isSafeInteger(nextLine) && nextLine > 0) {
+      if (path && Number.isSafeInteger(nextLine) && nextLine > 0) {
         let spans = ranges.get(path);
         if (!spans) {
           spans = [];
