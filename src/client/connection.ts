@@ -139,7 +139,7 @@ export async function connectRemote(
     return requestAuth.run(undefined, () => send(message, options));
   };
   const client = new Client(
-    { name: "rebut-mcp", version: "0.8.1" },
+    { name: "rebut-mcp", version: "0.8.2" },
     { versionNegotiation: { mode: negotiation } },
   );
   const close = client.close.bind(client);
