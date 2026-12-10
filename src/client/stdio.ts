@@ -49,7 +49,7 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
           title: tool.title,
           description:
             tool.name === "review"
-              ? `${tool.description ?? ""}\n\n${REVIEW_GUIDANCE}${options.preferredProfile ? "\nPreferred profile for new reviews: " + options.preferredProfile.id + " (model " + options.preferredProfile.model + ", reasoning " + (options.preferredProfile.reasoning ?? "provider default") + "). Explicit request profile remains authoritative." : options.clientProfileUnavailable ? "\nCould not resolve the configured client default. Select an enabled profile explicitly." : options.reviewUnavailable ? "\nThe shared review preference is unavailable." : ""}${options.client ? "\nFor new bundles, use rebut collect --client " + options.client + " to apply this client default." : ""}`.trim()
+              ? `${tool.description ?? ""}\n\n${REVIEW_GUIDANCE}${options.preferredProfile ? "\nPreferred profile for new reviews: " + options.preferredProfile.id + " (model " + options.preferredProfile.model + ", reasoning " + (options.preferredProfile.reasoning ?? "provider default") + "). Explicit request profile remains authoritative." : options.clientProfileUnavailable ? "\nCould not resolve the configured client default. Select an enabled profile explicitly." : options.reviewUnavailable ? "\nThe shared review preference is unavailable. For a new bundle, use rebut collect --profile with an enabled profile." : ""}${options.client ? "\nFor new bundles, use rebut collect --client " + options.client + " to apply this client default." : ""}`.trim()
               : tool.description,
           inputSchema: fromJsonSchema<Record<string, unknown>>(
             tool.inputSchema as JsonSchemaType,
@@ -67,18 +67,6 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
         },
         async (args, extra) => {
           try {
-            // Only the single-review path depends on the shared preference.
-            // As with review_pair, groups select every reviewer explicitly.
-            if (tool.name === "review" && options.reviewUnavailable)
-              return {
-                isError: true,
-                content: [
-                  {
-                    type: "text" as const,
-                    text: "Configured model preference is unavailable. Correct it with profile list/set before a new review. Existing request metadata remains available through review_status.",
-                  },
-                ],
-              };
             return await remote.callTool(
               { name: tool.name, arguments: args },
               ["review", "review_many", "review_verify"].includes(tool.name)
