@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -591,4 +592,50 @@ it.each(["openai", "anthropic"] as const)(
         instructionLikeData,
       );
     }),
+);
+
+it.each([2, 3])(
+  "grounds Unicode diff verification findings at line %i",
+  async (line) => {
+    const output = {
+      ...initialOutput(),
+      new_findings: [
+        {
+          path: "src/한글.ts",
+          line,
+          end_line: line,
+          severity: "high" as const,
+          title: "Changed behavior",
+          explanation: "Claim",
+          counterexample: "Example",
+          remediation: "Fix",
+        },
+      ],
+    };
+    await fixture(output, async ({ runtime, fetcher }) => {
+      const value = await request(`verify-unicode-${line}`);
+      value.bundle.files = [];
+      value.bundle.diff = readFileSync(
+        "tests/fixtures/quoted-unicode.diff",
+        "utf8",
+      );
+      value.bundle.input_sha256 = await inputHash(value.bundle);
+      const result = await runtime.reviewVerify(value);
+      expect(result).toMatchObject(
+        line === 2
+          ? {
+              status: "completed",
+              verification: { new_findings: output.new_findings },
+            }
+          : {
+              status: "invalid_output",
+              invalid_output_reason: "ungrounded_finding",
+            },
+      );
+      const wire = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      expect(JSON.parse(wire.input).current.citation_ranges).toEqual([
+        { path: "src/한글.ts", ranges: [[1, 2]] },
+      ]);
+    });
+  },
 );

@@ -674,3 +674,111 @@ it("keeps the packaged hash examples aligned with canonical UTF-8 serialization"
     for (const hash of hashes) expect(guide).toContain(hash);
   }
 });
+
+it("grounds a Git-quoted Unicode fixture through the mock provider", async () => {
+  const selected = {
+    ...(await input("openai", false)),
+    files: [],
+    diff: readFileSync("tests/fixtures/quoted-unicode.diff", "utf8"),
+  };
+  selected.input_sha256 = await inputHash(selected);
+  const active = profile("openai");
+  const body = buildReviewBody(selected, active);
+  if (!("input" in body)) throw Error("OpenAI body expected");
+  expect(JSON.parse(body.input).citation_ranges).toEqual([
+    { path: "src/한글.ts", ranges: [[1, 2]] },
+  ]);
+  const submit = (line: number) =>
+    runReview(
+      selected,
+      active,
+      "synthetic",
+      respond("openai", {
+        ...oldReview,
+        findings: [{ ...finding, path: "src/한글.ts", line, end_line: line }],
+      }),
+    );
+  expect(await submit(2)).toMatchObject({ status: "completed" });
+  expect(await submit(3)).toMatchObject({
+    status: "invalid_output",
+    invalid_output_reason: "ungrounded_finding",
+  });
+});
+
+it("decodes valid quoted paths and fails closed on malformed or disallowed headers", async () => {
+  const cases: Array<[string, string | undefined]> = [
+    [String.raw`"b/src/\355\225\234\352\270\200.ts"`, "src/한글.ts"],
+    [String.raw`"\142/🚀/\355\225\234.ts"` + "\tmetadata", "🚀/한.ts"],
+    [String.raw`"b/src/a\"b.ts"`, 'src/a"b.ts'],
+    [String.raw`"\357\273\277b/file.ts"`, "\ufeffb/file.ts"],
+    ["b/plain.ts\tmetadata", "plain.ts"],
+    ...[
+      String.raw`"b/a\400.ts"`,
+      String.raw`"b/a\777.ts"`,
+      String.raw`"b/a\7.ts"`,
+      String.raw`"b/a\77.ts"`,
+      String.raw`"b/a\x41.ts"`,
+      String.raw`"b/\377.ts"`,
+      String.raw`"b/\355\225.ts"`,
+      String.raw`"b/\300\257.ts"`,
+      String.raw`"b/\355\240\200.ts"`,
+      String.raw`"b/\056\056/file.ts"`,
+      String.raw`"b/a\134b.ts"`,
+      String.raw`"b/a\nb.ts"`,
+      String.raw`"b/a\000b.ts"`,
+      '"b/a.ts"junk',
+      '"b/a.ts',
+      '"b/a\tb.ts"',
+      '"b/\ud800.ts"',
+      '"/dev/null"',
+      "/dev/null",
+      '"b/"',
+    ].map((value): [string, undefined] => [value, undefined]),
+  ];
+  const active = profile("openai");
+  for (const [header, expected] of cases) {
+    const selected = {
+      ...(await input("openai", false)),
+      files: [],
+      diff: `+++ ${header}\n@@ -1 +1 @@\n-old\n+new\n`,
+    };
+    const body = buildReviewBody(selected, active);
+    if (!("input" in body)) throw Error("OpenAI body expected");
+    expect(JSON.parse(body.input).citation_ranges, header).toEqual(
+      expected ? [{ path: expected, ranges: [[1, 1]] }] : [],
+    );
+  }
+});
+
+it("keeps neighboring plain paths separate from deleted and malformed headers", async () => {
+  const selected = {
+    ...(await input("openai", false)),
+    files: [],
+    diff: [
+      "+++ b/plain.ts\tmetadata", "@@ -1,2 +1 @@", " kept", "-removed",
+      "+++ /dev/null", "@@ -5 +0,0 @@", "-deleted",
+      '+++ "b/bad.ts"junk', "@@ -8 +8 @@", "-old", "+new",
+      "+++ b/next.ts", "@@ -10 +10 @@", "-before", "+after",
+    ].join("\n"),
+  };
+  selected.input_sha256 = await inputHash(selected);
+  const active = profile("openai");
+  const body = buildReviewBody(selected, active);
+  if (!("input" in body)) throw Error("OpenAI body expected");
+  expect(JSON.parse(body.input).citation_ranges).toEqual([
+    { path: "plain.ts", ranges: [[1, 1]] },
+    { path: "next.ts", ranges: [[10, 10]] },
+  ]);
+  const submit = (path: string, line: number) =>
+    runReview(selected, active, "synthetic", respond("openai", {
+      ...oldReview,
+      findings: [{ ...finding, path, line, end_line: line }],
+    }));
+  expect(await submit("plain.ts", 1)).toMatchObject({ status: "completed" });
+  expect(await submit("next.ts", 10)).toMatchObject({ status: "completed" });
+  for (const line of [2, 5, 8])
+    expect(await submit("plain.ts", line)).toMatchObject({
+      status: "invalid_output",
+      invalid_output_reason: "ungrounded_finding",
+    });
+});
