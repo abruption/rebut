@@ -251,7 +251,7 @@ function evidenceRanges(
   let nextLine = 0;
   let oldRemaining = 0;
   let newRemaining = 0;
-  for (const line of input.diff.split("\n")) {
+  for (const line of input.diff.split(/\r?\n/)) {
     if (line.startsWith("diff --git ")) {
       path = undefined;
       oldRemaining = newRemaining = 0;
