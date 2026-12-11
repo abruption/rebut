@@ -69,7 +69,7 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
           try {
             return await remote.callTool(
               { name: tool.name, arguments: args },
-              ["review", "review_many", "review_verify"].includes(tool.name)
+              ["review", "review_many", "review_verify", "review_resume"].includes(tool.name)
                 ? { signal: extra.mcpReq.signal }
                 : undefined,
             );

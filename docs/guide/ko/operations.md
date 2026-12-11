@@ -41,7 +41,7 @@ Worker D1에 `0005_carbon_interactions.sql`을 적용하고 `REBUT_CARBON_BACKGR
 
 1. `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...`으로 번들을 수집합니다. 프리셋을 쓰는 경우 `--gemini-background PROFILE_ID`에 포함된 Carbon 프로필을 지정합니다. 동결 번들의 입력 해시에 포함되는 `gemini_background: true`는 Google이 해당 리뷰의 입력과 결과를 저장하는 데 동의한다는 뜻입니다. 그룹에서는 지정한 멤버에게만 동의가 적용됩니다. [Google 백그라운드 보존 정책](https://aistudio.google.com/docs/background-execution#data-retention)
 2. `review` 또는 `review_many`로 한 번만 제출합니다. 접수된 백그라운드 리뷰는 `reserved`와 `background_state: submitted`로 표시됩니다. `review_status`는 D1 메타데이터를 조회합니다. 제출 여부가 불명확하고 Google ID를 잃었다면 원래 요청 ID로 `review_status`를 확인하고 다시 제출하지 마세요.
-3. `review_resume`에 원래 요청 ID와 입력 해시가 포함된 Carbon 단건 동결 번들을 전달합니다. 그룹으로 제출했다면 해당 Carbon 멤버의 공급자가 고정된 번들을 그대로 사용하세요. 같은 ID와 해시의 번들을 개별 수집해 보관할 수 있습니다. 아직 진행 중이거나 조회가 일시적으로 실패하면 같은 번들로 `review_resume`을 다시 호출하세요. 이 호출은 기존 Google 상호작용을 조회합니다.
+3. `review_resume`에 원래 요청 ID와 입력 해시가 포함된 Carbon 단건 동결 번들을 전달합니다. 그룹으로 제출했다면 해당 Carbon 멤버의 공급자가 고정된 번들을 그대로 사용하세요. 같은 ID와 해시의 번들을 개별 수집해 보관할 수 있습니다. 아직 진행 중이거나 조회가 일시적으로 실패하면 같은 번들로 `review_resume`을 다시 호출하세요. 이 호출은 기존 Google 상호작용을 조회합니다. 재개 조회 중 취소 신호가 Worker에 도달하면 Worker는 결과 대기를 중단하고 기존 Google 상호작용을 보존합니다. 레거시 무상태 연결에서는 Worker가 마감 시간까지 조회를 계속하고 결과를 정산할 수 있습니다. 같은 번들로 결과를 조회하세요.
 4. 최종 결과를 확인하고 보관한 뒤 Google에 저장된 상호작용을 지우려면 `review_ack`에 `request_id`를 전달합니다. D1에는 요청 메타데이터가 남습니다. Codex에서 `enabled_tools`를 사용한다면 `review_resume`과 `review_ack`를 목록에 추가하세요. 결과를 확인할 수 없는 `unknown` 요청의 Google 저장본을 지우려면 `discard_unverified: true`를 함께 지정하세요.
 
 ## 선택형 후속 검증 (`review_verify`)

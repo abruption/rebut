@@ -100,10 +100,12 @@ function providerGate() {
 const providerScript = `
   export default {
     fetch(request, env) {
-      if (request.url !== "https://api.openai.com/v1/responses")
+      const endpoint = "https://generativelanguage.googleapis.com/v1/interactions";
+      if (request.url !== "https://api.openai.com/v1/responses" &&
+          request.url !== endpoint && !request.url.startsWith(endpoint + "/"))
         return new Response(null, { status: 403 });
       return env.MOCK_PROVIDER.fetch(
-        new Request("http://provider.mock/v1/responses", request),
+        new Request(new URL(new URL(request.url).pathname, "http://provider.mock"), request),
         { signal: request.signal },
       );
     },
@@ -123,10 +125,15 @@ async function migrate(db: D1Database) {
   }
 }
 
-async function workerFixture(signalFlag: boolean, providerAddress: string) {
+async function workerFixture(signalFlag: boolean, providerAddress: string, background = false) {
   const config = JSON.parse(await readFile("config.example.json", "utf8"));
   config.hostname = "127.0.0.1";
   config.limits.maxConcurrent = 3;
+  if (background) config.profiles["carbon-test"] = {
+    provider: "gemini", model: "gemini-4-carbon", reasoning: "medium",
+    maxOutputTokens: 1024, inputMicrousdPerMillion: 4_000_000,
+    outputMicrousdPerMillion: 20_000_000, priceVersion: "fixture",
+  };
   return new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -147,6 +154,8 @@ async function workerFixture(signalFlag: boolean, providerAddress: string) {
               test: createHash("sha256").update(token).digest("hex"),
             }),
             OPENAI_API_KEY: "synthetic-provider-key",
+            GEMINI_API_KEY: "synthetic-provider-key",
+            REBUT_CARBON_BACKGROUND: background ? "true" : "false",
           },
           outboundService: "provider-fixture",
         },
@@ -615,4 +624,216 @@ it.each([
     }
   },
   15_000,
+);
+
+it.each([
+  { signalFlag: true, legacy: false },
+  { signalFlag: false, legacy: false },
+  { signalFlag: true, legacy: true },
+])(
+  "preserves the Carbon handle on resume cancellation ($signalFlag request signal, $legacy legacy)",
+  async ({ signalFlag, legacy }) => {
+    const entered = deferred();
+    const closed = deferred();
+    const release = deferred();
+    const calls: string[] = [];
+    let complete = false;
+    const handle = "v1_cancel_fixture";
+    const provider = await listen(async (req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      if (req.method === "POST") {
+        await requestBody(req);
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ id: handle }));
+        return;
+      }
+      if (req.method !== "GET" || req.url !== `/v1/interactions/${handle}`) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (!complete) {
+        res.on("close", () => {
+          if (!res.writableFinished) closed.resolve();
+        });
+        entered.resolve();
+        await release.promise;
+        if (res.destroyed) return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          id: handle,
+          model: "gemini-4-carbon",
+          status: "completed",
+          steps: [
+            {
+              type: "model_output",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    summary: "Synthetic review",
+                    findings: [],
+                    additional_evidence: [],
+                  }),
+                },
+              ],
+            },
+          ],
+          usage: {
+            total_input_tokens: 100,
+            total_output_tokens: 20,
+            total_thought_tokens: 10,
+            total_tokens: 130,
+          },
+        }),
+      );
+    });
+    let mf: Miniflare | undefined;
+    let proxy: Awaited<ReturnType<typeof wireProxy>> | undefined;
+    let directory: string | undefined;
+    const caller = new Client(
+      { name: "resume-fixture", version: "1" },
+      { versionNegotiation: { mode: "legacy" } },
+    );
+    let reader: Client | undefined;
+    try {
+      mf = await workerFixture(signalFlag, provider.address, true);
+      const db = await mf.getD1Database("DB");
+      await migrate(db);
+      for (const file of [
+        "0003_budget_cycle.sql",
+        "0004_profile_list_generation.sql",
+        "0005_carbon_interactions.sql",
+      ]) {
+        const migration = await readFile(`migrations/${file}`, "utf8");
+        const trigger = migration.indexOf("CREATE TRIGGER");
+        const ordinary = trigger < 0 ? migration : migration.slice(0, trigger);
+        for (const sql of ordinary
+          .split(";")
+          .map((x) => x.trim())
+          .filter(
+            (x) =>
+              x && !x.split("\n").every((line) => line.trim().startsWith("--")),
+          ))
+          await db.prepare(sql).run();
+        if (trigger >= 0) await db.prepare(migration.slice(trigger)).run();
+      }
+      const endpoint = new URL("/mcp", await mf.unsafeGetDirectURL("rebut"))
+        .href;
+      const wire: WireRequest[] = [];
+      proxy = await wireProxy(endpoint, wire, legacy);
+      directory = await mkdtemp(join(tmpdir(), "codex-resume-cancel-"));
+      await writeFile(
+        join(directory, "config.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          mode: "worker",
+          secretStore: "env",
+          vaultwardenItem: "unused",
+          endpoint: `http://${proxy.address}/mcp`,
+        }),
+        { mode: 0o600 },
+      );
+      await caller.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: ["bin/rebut.mjs", "mcp"],
+          env: { REBUT_CONFIG_DIR: directory, REBUT_TOKEN: token },
+        }),
+      );
+      reader = await connectRemote({ endpoint, loadToken: async () => token });
+      const input = {
+        ...(await reviewInput("resume-cancel")),
+        schema_version: 2 as const,
+        provider: "gemini" as const,
+        profile: "carbon-test",
+        gemini_background: true as const,
+      };
+      input.input_sha256 = await inputHash(input);
+      expect(
+        toolPayload(
+          await reader.callTool({ name: "review", arguments: input }),
+        ),
+      ).toMatchObject({ status: "reserved", background_state: "submitted" });
+      const ledger = new Ledger(db);
+      const before = await ledger.get("test", input.request_id);
+      const controller = new AbortController();
+      const pending = caller.callTool(
+        { name: "review_resume", arguments: input },
+        { signal: controller.signal },
+      );
+      void pending.catch(() => {});
+      await awaitGate(entered.promise, "background GET");
+      const post = wire.find((entry) => entry.tool === "review_resume")!;
+      expect(post.version).toBe(legacy ? legacyVersion : modernVersion);
+      controller.abort("synthetic cancellation");
+      await expect(pending).rejects.toThrow("synthetic cancellation");
+      if (legacy) {
+        await expect
+          .poll(() =>
+            wire.find(({ method }) => method === "notifications/cancelled"),
+          )
+          .toMatchObject({ cancelledRpcId: post.rpcId, status: 202 });
+        expect(post.disconnected).toBe(false);
+      } else {
+        await expect.poll(() => post.disconnected).toBe(true);
+      }
+      expect(await ledger.get("test", input.request_id)).toEqual(before);
+      complete = true;
+      if (signalFlag && !legacy) {
+        // The independent provider lookup deadline is 15 seconds.
+        await awaitGate(closed.promise, "background GET cancellation", 8_000);
+      } else {
+        // The original lookup may settle when the Worker receives no signal.
+        release.resolve();
+        await expect
+          .poll(() => ledger.get("test", input.request_id), { timeout: 5_000 })
+          .toMatchObject({
+            state: "completed",
+            background_interaction_id: handle,
+          });
+        expect(calls).toEqual([
+          "POST /v1/interactions",
+          `GET /v1/interactions/${handle}`,
+        ]);
+      }
+      expect(
+        toolPayload(
+          await reader.callTool({ name: "review_resume", arguments: input }),
+        ),
+      ).toMatchObject({
+        status: "completed",
+        review: { summary: "Synthetic review" },
+      });
+      const settled = await ledger.get("test", input.request_id);
+      expect(settled).toMatchObject({
+        state: "completed",
+        background_interaction_id: handle,
+      });
+      expect(settled!.charged_microusd).toBeGreaterThan(0);
+      expect(
+        toolPayload(
+          await reader.callTool({ name: "review_resume", arguments: input }),
+        ),
+      ).toMatchObject({ status: "completed" });
+      expect(
+        (await ledger.get("test", input.request_id))!.charged_microusd,
+      ).toBe(settled!.charged_microusd);
+      expect(calls).toEqual([
+        "POST /v1/interactions",
+        `GET /v1/interactions/${handle}`,
+        `GET /v1/interactions/${handle}`,
+        `GET /v1/interactions/${handle}`,
+      ]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([caller.close(), reader?.close()]);
+      await proxy?.close();
+      await mf?.dispose();
+      await provider.close();
+      if (directory) await rm(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
 );

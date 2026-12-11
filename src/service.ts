@@ -544,7 +544,10 @@ export async function handleReviewResume(
 
   const frozen = BackgroundParamsSchema.parse(JSON.parse(row.background_params));
   const result = await getCarbonInteraction(
-    await loadProviderKey("gemini", env, options), handle, options.fetcher,
+    await loadProviderKey("gemini", env, options),
+    handle,
+    options.fetcher,
+    options.signal,
   );
   if (result.status === "unavailable")
     return {

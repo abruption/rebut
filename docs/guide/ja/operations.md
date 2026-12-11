@@ -39,7 +39,7 @@ Worker の D1 に `0005_carbon_interactions.sql` を適用し、`REBUT_CARBON_BA
 
 1. `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...` でバンドルを収集します。プリセットでは `--gemini-background PROFILE_ID` で対象の Carbon プロファイルを指定します。固定済みバンドルの入力ハッシュに含まれる `gemini_background: true` は、そのレビューの入力と結果を Google が保存することへの同意を示します。グループ内では指定したメンバーにのみ適用されます。[Google のバックグラウンドデータ保持ポリシー](https://aistudio.google.com/docs/background-execution#data-retention)
 2. `review` または `review_many` で一度だけ送信します。受け付けたバックグラウンドレビューは `reserved` と `background_state: submitted` で表示されます。`review_status` は D1 のメタデータを読み取ります。送信結果が不明で Google ID を失った場合は、元のリクエスト ID で `review_status` を確認し、再送信しないでください。
-3. 元のリクエスト ID と入力ハッシュを含む Carbon の単件用バンドルを `review_resume` に渡します。グループで送信した場合は、対象の Carbon メンバーのプロバイダーを固定した元のバンドルを使用します。同じ ID とハッシュで個別に収集したバンドルを保存しておけます。処理中、または一時的に取得できない場合は、同じバンドルで再度 `review_resume` を呼び出します。この呼び出しは既存の Google インタラクションを照会します。
+3. 元のリクエスト ID と入力ハッシュを含む Carbon の単件用バンドルを `review_resume` に渡します。グループで送信した場合は、対象の Carbon メンバーのプロバイダーを固定した元のバンドルを使用します。同じ ID とハッシュで個別に収集したバンドルを保存しておけます。処理中、または一時的に取得できない場合は、同じバンドルで再度 `review_resume` を呼び出します。この呼び出しは既存の Google インタラクションを照会します。再開の照会中にキャンセル信号が Worker に届くと、Worker は結果の待機を中止し、既存の Google インタラクションを保持します。従来のステートレス接続では、Worker が期限まで照会を続け、結果を精算することがあります。結果の取得には同じバンドルを使ってください。
 4. 最終結果を取得して保存した後、Google に保存されたインタラクションを削除するには、`request_id` を `review_ack` に渡します。D1 にはリクエストのメタデータが残ります。Codex で `enabled_tools` を設定している場合は、`review_resume` と `review_ack` を追加してください。 検証できない `unknown` の Google 保存データを削除する場合は、`discard_unverified: true` を明示してください。
 
 ## 明示的に選ぶ追跡検証 (`review_verify`)
