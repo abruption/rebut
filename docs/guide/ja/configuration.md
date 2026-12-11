@@ -54,7 +54,7 @@ rebut set profile --client codex --clear
 
 既存の登録を `rebut setup --client codex --replace` または `rebut setup --client claude --replace` で更新し、ホストを再起動してください。ローカルの環境変数方式で必要なキー変数が変わった場合は再登録します。モデルは `rebut profile set --model` でプロファイルに定義します。既定値に選んだプロファイルのモデル・推論・料金が適用されます。 クライアント別の既定値をサポートしない版へ戻す場合は、両方の設定を先に解除し、旧版の CLI で両方の MCP ホストを再登録してください。
 
-同梱の `astra-medium` プロファイルは GPT-6.2 Astra（`gpt-6.2-astra`）と medium の推論を使用します。例の[短いコンテキストの Standard 料金](https://developers.openai.com/api/docs/models/gpt-6.2-astra)は100万トークン当たり入力 $8、出力 $40 です。既存の Worker とローカルのプロファイル上書きは保存済み設定を維持します。移行するには `rebut profile list` を確認し、モデル `gpt-6.2-astra`、推論 `medium`、両方の料金と料金バージョン `openai-standard-2026-11-18` を、現在の `--if-revision` で一度に更新してください。旧モデル ID を明示しているクライアントでは、その設定を更新するか、プロファイル ID で `astra-medium` を選択してください。
+同梱の `astra-medium` プロファイルは GPT-6.3 Astra（`gpt-6.3-astra`）と medium の推論を使用します。例の[短いコンテキストの Standard 料金](https://developers.openai.com/api/docs/models/gpt-6.3-astra)は100万トークン当たり入力 $8、出力 $40 です。保存済みの上書きがないローカル環境には同梱の既定値が適用されます。デプロイ済みの Worker は自身の `REBUT_CONFIG` を初期値として使い、D1 とローカルでは保存済みの上書きが優先されます。移行するには `rebut profile list` を確認し、モデル `gpt-6.3-astra`、推論 `medium`、両方の料金と料金バージョン `openai-standard-2026-12-11` を、現在の `--if-revision` で一度に更新してください。旧モデル ID を明示しているクライアントでは、その設定を更新するか、プロファイル ID で `astra-medium` を選択してください。
 
 ローカルは OS 所有者が管理します。Worker の変更には `0002`、`ADMIN_TOKEN_SHA256`、別の管理者トークンが必要です。一覧取得は有料モデルを呼びません。
 
@@ -67,7 +67,7 @@ rebut profile remove PROFILE_ID --if-revision N
 
 変更は後続リクエストに適用します。削除は無効化 tombstone を残し、履歴を消したり初期プロファイルを復活させたりしません。既存 ID のモデル・リビジョン・予約は維持します。動的変更に Worker 再デプロイは不要です。
 
-ローカルと Worker のどちらでも、GPT-6.2 Astra と Claude Fable 5.2 のプロファイルで出力上限を最大 50,000 トークンに設定できます。CLI では `--max-output-tokens 50000` を使用し、Fable では `--provider anthropic` も指定します。Worker のプロファイルで出力上限を 16,384 トークンを超える値に引き上げる前に、その Worker を使う CLI を更新してください。
+ローカルと Worker のどちらでも、GPT-6.2 Astra、GPT-6.3 Astra、Claude Fable 5.2 のプロファイルで出力上限を最大 50,000 トークンに設定できます。CLI では `--max-output-tokens 50000` を使用し、Fable では `--provider anthropic` も指定します。Worker のプロファイルで出力上限を 16,384 トークンを超える値に引き上げる前に、その Worker を使う CLI を更新してください。
 
 ## Gemini Developer API
 

@@ -306,7 +306,7 @@ it.each([
         const { requirements } = JSON.parse(body.input);
         // Group members share evidence, so distinguish their connections by model.
         const id =
-          group && body.model === "gpt-6.2-astra"
+          group && body.model === "gpt-6.3-astra"
             ? "cancelled-second"
             : requirements;
         const gate = gates.get(id);

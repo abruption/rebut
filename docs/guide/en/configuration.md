@@ -54,7 +54,7 @@ The clear command restores the shared preference for that client. In a terminal 
 
 Refresh existing registrations with `rebut setup --client codex --replace` or `rebut setup --client claude --replace` and restart the host. In local environment-variable mode, refresh the registration again when a default change switches the required key variable. `rebut profile set --model` defines a profile's model. Choosing that profile as a default uses its current model, reasoning, and rates. Before rolling back to a version without client defaults, clear both client overrides and use the older CLI to register both MCP hosts again.
 
-The shipped `astra-medium` profile uses GPT-6.2 Astra (`gpt-6.2-astra`) with medium reasoning. The example uses [short-context Standard rates](https://developers.openai.com/api/docs/models/gpt-6.2-astra) of $8 input and $40 output per million tokens. Existing Workers and local profile overrides retain their stored settings. To migrate them, inspect `rebut profile list` and update the model to `gpt-6.2-astra`, reasoning to `medium`, and both rates together in one profile update with the current `--if-revision`, and price version `openai-standard-2026-11-18`. If a client explicitly selects the old model ID, update that preference or select `astra-medium` by profile ID.
+The shipped `astra-medium` profile uses GPT-6.3 Astra (`gpt-6.3-astra`) with medium reasoning. The example uses [short-context Standard rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra) of $8 input and $40 output per million tokens. A local install without a saved override uses the shipped default. A deployed Worker reads its own `REBUT_CONFIG` seed, and saved D1 and local profile overrides take precedence. To migrate them, inspect `rebut profile list` and update the model to `gpt-6.3-astra`, reasoning to `medium`, and both rates together in one profile update with the current `--if-revision`, and price version `openai-standard-2026-12-11`. If a client explicitly selects the old model ID, update that preference or select `astra-medium` by profile ID.
 
 The OS owner manages local profiles. Worker changes require migration `0002`, `ADMIN_TOKEN_SHA256`, and a separate administrator token. Listing profiles makes no paid model call.
 
@@ -67,7 +67,7 @@ Replace placeholders such as `PROFILE_ID` and `MODEL_ID` with the values you int
 
 Changes affect future requests. Removal leaves an inactive tombstone without deleting history or reviving seeded profiles. Existing IDs retain their model, revision, and reservation. Dynamic profile edits do not require Worker redeployment.
 
-In local and Worker modes, GPT-6.2 Astra and Claude Fable 5.2 profiles support up to 50,000 output tokens. Use `--max-output-tokens 50000` and include `--provider anthropic` for Fable. Upgrade the CLIs that use a Worker before raising one of its profiles above 16,384 tokens.
+In local and Worker modes, GPT-6.2 Astra, GPT-6.3 Astra, and Claude Fable 5.2 profiles support up to 50,000 output tokens. Use `--max-output-tokens 50000` and include `--provider anthropic` for Fable. Upgrade the CLIs that use a Worker before raising one of its profiles above 16,384 tokens.
 
 ## Gemini Developer API
 

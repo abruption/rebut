@@ -136,13 +136,16 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
               return new Response("private malformed provider body", {
                 headers: { "x-request-id": "req_malformed_fixture" },
               });
-            const request = (await req.json()) as { text: { format: { name: string } } };
+            const request = (await req.json()) as {
+              model: string;
+              text: { format: { name: string } };
+            };
             const verification = request.text.format.name === "rebut_review_verify";
             return new Response(
               JSON.stringify({
                 id: "resp_mock",
                 status: "completed",
-                model: "gpt-6.2-astra",
+                model: request.model,
                 usage: {
                   input_tokens: 100,
                   output_tokens: 20,
@@ -374,9 +377,9 @@ it("lists real MCP tools and runs synthetic review exactly once", async () => {
   );
   expect(metadata).toMatchObject({
     status: "completed",
-    requested_model: "gpt-6.2-astra",
-    actual_model: "gpt-6.2-astra",
-    price_version: "openai-standard-2026-11-18",
+    requested_model: "gpt-6.3-astra",
+    actual_model: "gpt-6.3-astra",
+    price_version: "openai-standard-2026-12-11",
     estimated_cost_microusd: 1600,
     budget_accounted_microusd: 1600,
   });
@@ -478,7 +481,12 @@ it("separates profile administration from review access and applies revisions wi
   expect(calls).toBe(before);
 });
 it("retains original resolved model and revision for a completed ID after profile changes and disabling", async () => {
-  const profile = { ...cfg.profiles["astra-medium"] };
+  const profile = {
+    ...cfg.profiles["astra-medium"],
+    model: "gpt-6.2-astra",
+    maxOutputTokens: 50_000,
+    priceVersion: "openai-standard-2026-11-18",
+  };
   expect(
     (
       await profileHttp(
@@ -526,7 +534,7 @@ it("retains original resolved model and revision for a completed ID after profil
         "PUT",
         {
           expected_revision: 1,
-          profile: { ...profile, model: "new-responses-model" },
+          profile: cfg.profiles["astra-medium"],
         },
         adminToken,
       )

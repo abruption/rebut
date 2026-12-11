@@ -54,7 +54,7 @@ rebut set profile --client codex --clear
 
 更新现有注册时，运行 `rebut setup --client codex --replace` 或 `rebut setup --client claude --replace`，然后重启宿主。本地环境变量模式下，如果所需密钥变量变化，请重新注册。通过 `rebut profile set --model` 定义配置中的模型。选为默认值后，将使用该配置的模型、推理设置和费率。 回退到不支持客户端默认值的版本前，先清除两个客户端的覆盖值，再用旧版 CLI 重新注册两个 MCP 宿主。
 
-随附的 `astra-medium` 配置档使用 GPT-6.2 Astra（`gpt-6.2-astra`）和 medium 推理。示例采用[短上下文 Standard 费率](https://developers.openai.com/api/docs/models/gpt-6.2-astra)，每百万令牌输入 $8、输出 $40。现有 Worker 和本地配置档覆盖项保留已保存的设置。迁移时请查看 `rebut profile list`，使用当前的 `--if-revision` 一次性更新模型 `gpt-6.2-astra`、推理级别 `medium`、两项费率和价格版本 `openai-standard-2026-11-18`。如果客户端显式选择了旧模型 ID，请更新该偏好，或通过配置档 ID 选择 `astra-medium`。
+随附的 `astra-medium` 配置档使用 GPT-6.3 Astra（`gpt-6.3-astra`）和 medium 推理。示例采用[短上下文 Standard 费率](https://developers.openai.com/api/docs/models/gpt-6.3-astra)，每百万令牌输入 $8、输出 $40。没有已保存覆盖项的本地安装使用随附默认值。已部署的 Worker 使用自己的 `REBUT_CONFIG` 初始值，D1 和本地已保存的配置档覆盖项优先。迁移时请查看 `rebut profile list`，使用当前的 `--if-revision` 一次性更新模型 `gpt-6.3-astra`、推理级别 `medium`、两项费率和价格版本 `openai-standard-2026-12-11`。如果客户端显式选择了旧模型 ID，请更新该偏好，或通过配置档 ID 选择 `astra-medium`。
 
 本地配置档由 OS 所有者管理。Worker 更改需要 `0002` 迁移、`ADMIN_TOKEN_SHA256` 和独立管理员令牌。列表查询不调用付费模型。
 
@@ -67,7 +67,7 @@ rebut profile remove PROFILE_ID --if-revision N
 
 更改只影响后续请求。删除留下停用 tombstone，不删除历史或恢复初始配置档。已有 ID 保留模型、修订和预留。动态修改配置档不需重新部署 Worker。
 
-在本地模式和 Worker 模式下，GPT-6.2 Astra 和 Claude Fable 5.2 的输出上限最高可设为 50,000 个 token。CLI 可使用 `--max-output-tokens 50000`。配置 Fable 时请同时指定 `--provider anthropic`。将 Worker 配置档的输出上限提高到超过 16,384 个 token 前，请先更新使用该 Worker 的 CLI。
+在本地模式和 Worker 模式下，GPT-6.2 Astra、GPT-6.3 Astra 和 Claude Fable 5.2 的输出上限最高可设为 50,000 个 token。CLI 可使用 `--max-output-tokens 50000`。配置 Fable 时请同时指定 `--provider anthropic`。将 Worker 配置档的输出上限提高到超过 16,384 个 token 前，请先更新使用该 Worker 的 CLI。
 
 ## Gemini Developer API
 

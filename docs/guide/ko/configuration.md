@@ -54,7 +54,7 @@ rebut set profile --client codex --clear
 
 기존 등록은 `rebut setup --client codex --replace` 또는 `rebut setup --client claude --replace`로 갱신한 뒤 호스트를 다시 시작합니다. 로컬 환경변수 방식에서 필요한 키 변수가 바뀌면 다시 등록합니다. 프로필에서 사용할 모델은 `rebut profile set --model`로 정의합니다. 기본값으로 선택한 프로필의 모델·추론·요율이 사용됩니다. 호스트별 기본값을 지원하지 않는 버전으로 되돌릴 때는 두 호스트의 기본값을 먼저 지우고, 이전 CLI로 두 MCP 호스트를 다시 등록합니다.
 
-기본 제공 `astra-medium` 프로필은 GPT-6.2 Astra(`gpt-6.2-astra`)와 medium 추론을 사용합니다. 예제의 [짧은 컨텍스트 Standard 요율](https://developers.openai.com/api/docs/models/gpt-6.2-astra)은 100만 토큰당 입력 $8, 출력 $40입니다. 기존 Worker와 로컬 프로필 오버라이드는 저장된 설정을 유지합니다. 전환하려면 `rebut profile list`를 확인하고 모델 `gpt-6.2-astra`, 추론 `medium`, 두 요율과 가격 버전 `openai-standard-2026-11-18`을 현재 `--if-revision`으로 한 번에 갱신합니다. 클라이언트가 이전 모델 ID를 명시했다면 해당 설정을 갱신하거나 프로필 ID로 `astra-medium`을 선택합니다.
+기본 제공 `astra-medium` 프로필은 GPT-6.3 Astra(`gpt-6.3-astra`)와 medium 추론을 사용합니다. 예제의 [짧은 컨텍스트 Standard 요율](https://developers.openai.com/api/docs/models/gpt-6.3-astra)은 100만 토큰당 입력 $8, 출력 $40입니다. 저장된 프로필 오버라이드가 없는 로컬 설치에는 기본 제공 모델이 적용됩니다. 배포된 Worker는 자체 `REBUT_CONFIG`를 초기값으로 사용하고, D1과 로컬에서는 저장된 프로필 오버라이드가 우선합니다. 전환하려면 `rebut profile list`를 확인하고 모델 `gpt-6.3-astra`, 추론 `medium`, 두 요율과 가격 버전 `openai-standard-2026-12-11`을 현재 `--if-revision`으로 한 번에 갱신합니다. 클라이언트가 이전 모델 ID를 명시했다면 해당 설정을 갱신하거나 프로필 ID로 `astra-medium`을 선택합니다.
 
 로컬 프로필은 OS 소유자가 관리합니다. Worker 변경에는 `0002` 마이그레이션과 `ADMIN_TOKEN_SHA256`, 별도 관리자 토큰이 필요합니다. 프로필 목록을 조회할 때는 모델을 호출하지 않습니다.
 
@@ -67,7 +67,7 @@ rebut profile remove PROFILE_ID --if-revision N
 
 수정은 이후 요청에만 적용합니다. 제거는 이력을 지우지 않는 비활성화(tombstone)이며 초기 프로필을 되살리지 않습니다. 기존 ID의 모델·리비전·예약은 유지합니다. 동적 프로필 변경에는 Worker 재배포가 필요 없습니다.
 
-로컬과 Worker 모두 GPT-6.2 Astra와 Claude Fable 5.2 프로필의 출력 상한을 최대 50,000토큰까지 설정할 수 있습니다. CLI에서는 `--max-output-tokens 50000`을 사용하고, Fable에는 `--provider anthropic`을 함께 지정하세요. Worker 프로필의 출력 상한을 16,384토큰보다 높이기 전에 해당 Worker를 쓰는 CLI를 갱신하세요.
+로컬과 Worker 모두 GPT-6.2 Astra, GPT-6.3 Astra, Claude Fable 5.2 프로필의 출력 상한을 최대 50,000토큰까지 설정할 수 있습니다. CLI에서는 `--max-output-tokens 50000`을 사용하고, Fable에는 `--provider anthropic`을 함께 지정하세요. Worker 프로필의 출력 상한을 16,384토큰보다 높이기 전에 해당 Worker를 쓰는 CLI를 갱신하세요.
 
 ## Gemini Developer API
 
