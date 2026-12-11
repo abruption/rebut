@@ -39,7 +39,7 @@ SIGINT/SIGTERM 尝试记录 unknown 并关闭。SIGKILL、崩溃或断网可能�
 
 1. 使用 `rebut collect --profile gemini-carbon --gemini-background gemini-carbon ...` 收集材料包。使用预设时，通过 `--gemini-background PROFILE_ID` 指定其中的 Carbon 配置档。冻结材料包中的 `gemini_background: true` 会纳入输入哈希，表示同意 Google 保存该次审查的输入和结果。组内只有指定成员适用此同意。[Google 后台数据保留政策](https://aistudio.google.com/docs/background-execution#data-retention)
 2. 通过 `review` 或 `review_many` 提交一次。已接收的后台审查显示为 `reserved`，并带有 `background_state: submitted`。`review_status` 读取 D1 元数据。如果提交情况不明且 Google ID 丢失，请使用原请求 ID 调用 `review_status`，勿再次提交。
-3. 将包含原请求 ID 和输入哈希的 Carbon 单次审查冻结材料包传给 `review_resume`。如果通过组提交，请使用该 Carbon 成员原始的、已固定供应商的材料包。可以单独收集并保留 ID 和哈希相同的副本。审查仍在进行或暂时无法查询时，可用同一材料包再次调用 `review_resume`。此调用只查询已有的 Google 交互记录。
+3. 将包含原请求 ID 和输入哈希的 Carbon 单次审查冻结材料包传给 `review_resume`。如果通过组提交，请使用该 Carbon 成员原始的、已固定供应商的材料包。可以单独收集并保留 ID 和哈希相同的副本。审查仍在进行或暂时无法查询时，可用同一材料包再次调用 `review_resume`。此调用只查询已有的 Google 交互记录。恢复查询期间，若取消信号传到 Worker，Worker 会停止等待结果，并保留已有的 Google 交互记录。使用旧版无状态连接时，Worker 可能继续查询直到截止时间，并结算结果。请使用同一材料包获取结果。
 4. 取得并保存最终结果后，如需删除 Google 保存的交互记录，请向 `review_ack` 传入 `request_id`。D1 会保留请求元数据。如果 Codex 配置使用 `enabled_tools`，请添加 `review_resume` 和 `review_ack`。 要删除无法验证的 `unknown` 结果在 Google 上的副本，请显式传入 `discard_unverified: true`。
 
 ## 显式选择后续验证 (`review_verify`)

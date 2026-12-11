@@ -56,16 +56,21 @@ async function requestInteraction(
   fetcher: typeof fetch,
   request:
     { method: "POST"; body: string } | { method: "GET" | "DELETE"; id: string },
+  signal?: AbortSignal,
 ): Promise<InteractionRequestResult | undefined> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
+    if (signal?.aborted) return undefined;
     return await Promise.race([
       new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => {
+        onAbort = () => {
           controller.abort();
           resolve(undefined);
-        }, requestTimeoutMs);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        timer = setTimeout(onAbort, requestTimeoutMs);
       }),
       (async (): Promise<InteractionRequestResult | undefined> => {
         const response = await fetcher(
@@ -109,6 +114,7 @@ async function requestInteraction(
     return undefined;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -211,16 +217,16 @@ export async function getCarbonInteraction(
   apiKey: string,
   id: string,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<
   | { status: "pending" }
   | { status: "unavailable"; httpStatus?: number }
   | { status: "terminal"; payload: unknown }
 > {
   if (!isCarbonInteractionId(id)) return { status: "unavailable" };
-  const result = await requestInteraction(apiKey, fetcher, {
-    method: "GET",
-    id,
-  });
+  const result = await requestInteraction(
+    apiKey, fetcher, { method: "GET", id }, signal,
+  );
   if (!result) return { status: "unavailable" };
   if (!result.ok)
     return { status: "unavailable", httpStatus: result.httpStatus };

@@ -369,3 +369,31 @@ it("enforces a hard deadline on headers and streaming body reads", async () => {
     vi.useRealTimers();
   }
 });
+
+it("aborts a GET promptly even if fetch ignores cancellation and disposes its late body", async () => {
+  const controller = new AbortController();
+  const cancel = vi.fn();
+  let respond!: (response: Response) => void;
+  const fetcher = vi.fn<typeof fetch>(() => new Promise((resolve) => { respond = resolve; }));
+  const pending = getCarbonInteraction(key, id, fetcher, controller.signal);
+  controller.abort();
+  expect(await pending).toEqual({ status: "unavailable" });
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  respond(new Response(new ReadableStream({ cancel })));
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  expect(fetcher).toHaveBeenCalledOnce();
+
+  expect(await getCarbonInteraction(key, id, fetcher, controller.signal)).toEqual({ status: "unavailable" });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("cancels a stalled GET body on caller abort", async () => {
+  const controller = new AbortController();
+  const cancel = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({ cancel })));
+  const pending = getCarbonInteraction(key, id, fetcher, controller.signal);
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  controller.abort();
+  expect(await pending).toEqual({ status: "unavailable" });
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+});

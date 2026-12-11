@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { inputHash } from "../src/contracts.js";
 import { Ledger } from "../src/ledger.js";
+import { handleReviewResume } from "../src/service.js";
 
 const token = "synthetic-background-token";
 const otherToken = "synthetic-background-other";
@@ -260,6 +261,37 @@ async function input(id: string, background = true) {
 }
 const methodCount = (calls: { method: string }[], method: string) =>
   calls.filter((c) => c.method === method).length;
+
+it("leaves the existing background reservation intact after a cancelled GET and settles on retry", async () => {
+  const h = await harness();
+  try {
+    const request = await input("background-cancel");
+    expect(await h.tool("review", request)).toMatchObject({ status: "reserved", background_state: "submitted" });
+    const before = await h.row(request.request_id);
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>(() => new Promise(() => {}));
+    const work = handleReviewResume(request, "test", {
+      DB: await h.database(), REBUT_CONFIG: JSON.stringify(cfg), GEMINI_API_KEY: "fake-gemini",
+    }, { signal: controller.signal, fetcher });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(await work).toMatchObject({ status: "reserved", background_state: "lookup_unavailable" });
+    expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(await h.row(request.request_id)).toEqual(before);
+    h.setMode("complete");
+    expect(await h.tool("review_resume", request)).toMatchObject({ status: "completed", review: output });
+    const settled = await h.row(request.request_id);
+    expect(settled).toMatchObject({ state: "completed", background_interaction_id: handle });
+    expect(Number(settled!.charged_microusd)).toBeGreaterThan(0);
+    expect(await h.tool("review_resume", request)).toMatchObject({ status: "completed" });
+    expect((await h.row(request.request_id))!.charged_microusd).toBe(settled!.charged_microusd);
+    expect(methodCount(h.calls, "POST")).toBe(1);
+    expect(methodCount(h.calls, "DELETE")).toBe(0);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(`https://generativelanguage.googleapis.com/v1/interactions/${handle}`);
+  } finally {
+    await h.close();
+  }
+});
 
 it("persists a single submission through cold start, reconciles once, replays, and acknowledges", async () => {
   const h = await harness();
