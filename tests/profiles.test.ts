@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Profile } from "../src/contracts.js";
-import { parseConfig, ProfileSchema } from "../src/config.js";
+import { parseConfig, ProfilePreflightSchema, ProfileSchema } from "../src/config.js";
 import { SettingsSchema } from "../src/client/settings.js";
 import { ProfileRegistry } from "../src/profiles.js";
 
@@ -41,13 +41,20 @@ it("allows 50,000 output tokens only for the supported provider and model pairs"
   const extended = { ...profile, maxOutputTokens: 50_000 };
   for (const pair of [
     { model: "gpt-6.2-astra" },
+    { provider: "openai", model: "gpt-6.3-astra" },
     { provider: "anthropic", model: "claude-fable-5-2" },
   ]) {
     expect(ProfileSchema.safeParse({ ...extended, ...pair }).success).toBe(true);
+    expect(ProfilePreflightSchema.safeParse({ ...extended, ...pair }).success).toBe(true);
     expect(ProfileSchema.safeParse({ ...extended, ...pair, maxOutputTokens: 50_001 }).success)
+      .toBe(false);
+    expect(ProfilePreflightSchema.safeParse({ ...extended, ...pair, maxOutputTokens: 50_001 }).success)
       .toBe(false);
   }
   expect(ProfileSchema.safeParse(extended).success).toBe(false);
+  expect(ProfileSchema.safeParse({
+    ...extended, provider: "anthropic", model: "gpt-6.3-astra",
+  }).success).toBe(false);
   expect(ProfileSchema.safeParse({ ...extended, model: "claude-fable-5-2" }).success)
     .toBe(false);
 });

@@ -989,7 +989,7 @@ it("keeps local monthly and per-request caps active with daily spend uncapped", 
       );
       expect(fetcher).toHaveBeenCalledTimes(4);
       expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toMatchObject({
-        model: "gpt-6.2-astra",
+        model: "gpt-6.3-astra",
         max_output_tokens: 50_000,
       });
     } finally {

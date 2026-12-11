@@ -6,10 +6,8 @@ const SafeInt = z.number().int().positive().max(1_000_000_000_000);
 const DailySpend = z.number().int().nonnegative().max(1_000_000_000_000);
 export const LOCAL_BUDGET_ENV = "REBUT_LOCAL_BUDGET_LIMITS";
 const standardOutputLimit = 16_384;
-const extendedOutputModel = {
-  openai: "gpt-6.2-astra",
-  anthropic: "claude-fable-5-2",
-};
+const extendedOpenAIModels = new Set(["gpt-6.2-astra", "gpt-6.3-astra"]);
+const extendedAnthropicModel = "claude-fable-5-2";
 const supportsAnthropicReasoning = (reasoning: string | undefined) =>
   reasoning === undefined ||
   ["low", "medium", "high", "xhigh", "max"].includes(reasoning);
@@ -34,8 +32,8 @@ const ProfileFieldsSchema = z
 export const ProfilePreflightSchema = ProfileFieldsSchema.refine(
   (p) =>
     p.maxOutputTokens <= standardOutputLimit ||
-    p.model === extendedOutputModel.openai ||
-    (p.model === extendedOutputModel.anthropic && supportsAnthropicReasoning(p.reasoning)),
+    extendedOpenAIModels.has(p.model) ||
+    (p.model === extendedAnthropicModel && supportsAnthropicReasoning(p.reasoning)),
   outputLimitError,
 );
 
@@ -49,7 +47,9 @@ export const StoredProfileSchema = ProfileFieldsSchema
     (p) =>
       p.provider === "gemini" ||
       p.maxOutputTokens <= standardOutputLimit ||
-      p.model === extendedOutputModel[p.provider ?? "openai"],
+      (p.provider === "anthropic"
+        ? p.model === extendedAnthropicModel
+        : extendedOpenAIModels.has(p.model)),
     outputLimitError,
   );
 
