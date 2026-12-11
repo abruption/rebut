@@ -594,9 +594,14 @@ it.each(["openai", "anthropic"] as const)(
     }),
 );
 
-it.each([2, 3])(
-  "grounds Unicode diff verification findings at line %i",
-  async (line) => {
+it.each([
+  ["LF", 2],
+  ["LF", 3],
+  ["CRLF", 2],
+  ["CRLF", 3],
+] as const)(
+  "grounds %s Unicode diff verification findings at line %i",
+  async (ending, line) => {
     const output = {
       ...initialOutput(),
       new_findings: [
@@ -618,8 +623,12 @@ it.each([2, 3])(
       value.bundle.diff = readFileSync(
         "tests/fixtures/quoted-unicode.diff",
         "utf8",
-      );
+      ).replaceAll("\r\n", "\n");
+      const lfHash = await inputHash(value.bundle);
+      if (ending === "CRLF")
+        value.bundle.diff = value.bundle.diff.replaceAll("\n", "\r\n");
       value.bundle.input_sha256 = await inputHash(value.bundle);
+      if (ending === "CRLF") expect(value.bundle.input_sha256).not.toBe(lfHash);
       const result = await runtime.reviewVerify(value);
       expect(result).toMatchObject(
         line === 2
@@ -633,7 +642,9 @@ it.each([2, 3])(
             },
       );
       const wire = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
-      expect(JSON.parse(wire.input).current.citation_ranges).toEqual([
+      const current = JSON.parse(wire.input).current;
+      expect(current.diff).toBe(value.bundle.diff);
+      expect(current.citation_ranges).toEqual([
         { path: "src/한글.ts", ranges: [[1, 2]] },
       ]);
     });

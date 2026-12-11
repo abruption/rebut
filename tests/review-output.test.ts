@@ -675,34 +675,68 @@ it("keeps the packaged hash examples aligned with canonical UTF-8 serialization"
   }
 });
 
-it("grounds a Git-quoted Unicode fixture through the mock provider", async () => {
+it("grounds LF and CRLF Git-quoted fixtures without changing wire material", async () => {
+  const diff = readFileSync("tests/fixtures/quoted-unicode.diff", "utf8")
+    .replaceAll("\r\n", "\n");
   const selected = {
     ...(await input("openai", false)),
     files: [],
-    diff: readFileSync("tests/fixtures/quoted-unicode.diff", "utf8"),
+    diff,
   };
-  selected.input_sha256 = await inputHash(selected);
+  const crlf = diff.replaceAll("\n", "\r\n");
+  const lfHash = await inputHash(selected);
+  const crlfHash = await inputHash({ ...selected, diff: crlf });
+  expect(crlfHash).not.toBe(lfHash);
   const active = profile("openai");
-  const body = buildReviewBody(selected, active);
-  if (!("input" in body)) throw Error("OpenAI body expected");
-  expect(JSON.parse(body.input).citation_ranges).toEqual([
-    { path: "src/한글.ts", ranges: [[1, 2]] },
-  ]);
-  const submit = (line: number) =>
-    runReview(
-      selected,
-      active,
-      "synthetic",
-      respond("openai", {
+  for (const [wireDiff, hash] of [[diff, lfHash], [crlf, crlfHash]] as const) {
+    selected.diff = wireDiff;
+    selected.input_sha256 = hash;
+    const submit = async (line: number) => {
+      const fetcher = respond("openai", {
         ...oldReview,
         findings: [{ ...finding, path: "src/한글.ts", line, end_line: line }],
-      }),
+      });
+      const result = await runReview(selected, active, "synthetic", fetcher);
+      const wire = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      const material = JSON.parse(wire.input);
+      expect(material.diff).toBe(wireDiff);
+      expect(material.citation_ranges).toEqual([
+        { path: "src/한글.ts", ranges: [[1, 2]] },
+      ]);
+      return result;
+    };
+    expect(await submit(2)).toMatchObject({ status: "completed" });
+    expect(await submit(3)).toMatchObject({
+      status: "invalid_output",
+      invalid_output_reason: "ungrounded_finding",
+    });
+  }
+});
+
+it("handles mixed line endings while rejecting malformed headers and standalone CR", async () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['+++ "b/a.ts"\r\n@@ -1 +1 @@\n-old\r\n+new\n', "a.ts"],
+    ['+++ "b/a.ts"\tmetadata\r\n@@ -1 +1 @@\n-old\r\n+new\n', "a.ts"],
+    ["+++ b/plain.ts\r\n@@ -1 +1 @@\n-old\r\n+new\n", "plain.ts"],
+    ...[
+      '+++ "b/a.ts"junk\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n',
+      '+++ "b/a.ts\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n',
+      '+++ "b/a.ts"\r\r\n@@ -1 +1 @@\n-old\n+new\n',
+      "+++ b/a.ts\r\r\n@@ -1 +1 @@\n-old\n+new\n",
+      '+++ "b/a\rb.ts"\r\n@@ -1 +1 @@\n-old\n+new\n',
+      '+++ "b/a.ts"\r@@ -1 +1 @@\r-old\r+new\r',
+      '+++ "b/a.ts"\r+++ b/other.ts\n@@ -1 +1 @@\n-old\n+new\n',
+      "+++ /dev/null\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n",
+    ].map((diff): [string, undefined] => [diff, undefined]),
+  ];
+  for (const [diff, path] of cases) {
+    const selected = { ...(await input("openai", false)), files: [], diff };
+    const body = buildReviewBody(selected, profile("openai"));
+    if (!("input" in body)) throw Error("OpenAI body expected");
+    expect(JSON.parse(body.input).citation_ranges, diff).toEqual(
+      path ? [{ path, ranges: [[1, 1]] }] : [],
     );
-  expect(await submit(2)).toMatchObject({ status: "completed" });
-  expect(await submit(3)).toMatchObject({
-    status: "invalid_output",
-    invalid_output_reason: "ungrounded_finding",
-  });
+  }
 });
 
 it("decodes valid quoted paths and fails closed on malformed or disallowed headers", async () => {
