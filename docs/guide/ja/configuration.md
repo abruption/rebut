@@ -121,7 +121,7 @@ Windows を含むすべての環境のローカルモードでは、環境変数
 {"dailyMicrousd":0,"monthlyMicrousd":150000000}
 ```
 
-Worker の任意バインディング `REBUT_BUDGET_LIMITS` には同じ JSON 形式で `dailyMicrousd`、`monthlyMicrousd`、またはその両方を指定できます。どちらのモードでも金額の単位は 100 万分の 1 ドルです。日額が `0` でも、月間とリクエストごとの支出上限、1 日のリクエスト数、同時実行数の上限は引き続き適用されます。無効なバインディングには Worker が HTTP 503 を返します。
+Worker の任意バインディング `REBUT_BUDGET_LIMITS` は `dailyMicrousd`、`monthlyMicrousd`、`requestMicrousd`、`dailyRequests` を JSON オブジェクトとして受け付けます。省略した項目には `REBUT_CONFIG` の値が使われます。`requestMicrousd` または `dailyRequests` を `0` にすると、対応する受け付け上限を無効にできます。`dailyMicrousd` の `0` は日次支出上限を無効にします。月次予算と同時実行数の上限は引き続き適用されます。金額の単位は 100 万分の 1 ドルです。管理者認証付きの `GET /admin/budget` で `request_limit_microusd` と `daily_request_limit` を確認できます。バインディングが無効な場合、Worker は HTTP 503 を返します。
 
 どちらのモードでも `rebut budget` で日ごと・月ごとの支出上限を確認できます。`daily_limit_microusd` が `0` なら、日ごとの支出上限は解除されています。
 

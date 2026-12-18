@@ -83,6 +83,10 @@ const SpendOverridesSchema = LimitsSchema.pick({
 })
   .partial()
   .strict();
+const WorkerBudgetOverridesSchema = SpendOverridesSchema.extend({
+  requestMicrousd: z.union([z.literal(0), LimitsSchema.shape.requestMicrousd]),
+  dailyRequests: z.union([z.literal(0), LimitsSchema.shape.dailyRequests]),
+}).partial().strict();
 const ConfigSchema = z
   .object({
     profiles: z.record(
@@ -98,10 +102,12 @@ export interface Config {
   limits: Limits;
   hostname: string;
 }
-export function parseConfig(value: string, spendOverrides?: string): Config {
+export function parseConfig(value: string, workerBudgetOverrides?: string): Config {
   const config = ConfigSchema.parse(JSON.parse(value));
-  if (spendOverrides !== undefined)
-    config.limits = applySpendOverrides(config.limits, spendOverrides);
+  if (workerBudgetOverrides !== undefined) {
+    const overrides = WorkerBudgetOverridesSchema.parse(JSON.parse(workerBudgetOverrides));
+    config.limits = { ...config.limits, ...overrides };
+  }
   return config;
 }
 

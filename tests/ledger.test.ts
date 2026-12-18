@@ -313,6 +313,32 @@ const groupReservations = (prefix = "group") =>
   }));
 
 describe("group admission", () => {
+  it("skips only zero limits and still enforces monthly and concurrent limits", async () => {
+    const { ledger, db } = setup();
+    const requests = groupReservations();
+    const policy = {
+      ...limits,
+      dailyRequests: 0,
+      requestMicrousd: 0,
+      monthlyMicrousd: 90,
+    };
+    try {
+      expect((await ledger.reserveAll("a", requests, { ...policy, dailyRequests: 2 }, date)).status)
+        .toBe("limit_exceeded");
+      expect((await ledger.reserveAll("a", requests, { ...policy, requestMicrousd: 29 }, date)).status)
+        .toBe("limit_exceeded");
+      expect((await ledger.reserveAll("a", requests, policy, date)).status).toBe("acquired");
+      expect((await ledger.reserveAll("a", requests, policy, date)).status).toBe("existing");
+      expect((await ledger.reserve("b", "monthly", "f", "h", "p", 1, { ...policy, maxConcurrent: 4 }, date)).status)
+        .toBe("limit_exceeded");
+      expect((await ledger.reserve("b", "concurrent", "f", "h", "p", 1, { ...policy, monthlyMicrousd: 100 }, date)).status)
+        .toBe("limit_exceeded");
+      expect(db.prepare("SELECT COUNT(*) AS count FROM requests").get()?.count).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each([
     { requestMicrousd: 29 },
     { dailyMicrousd: 89 },

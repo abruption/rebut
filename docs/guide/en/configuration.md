@@ -121,7 +121,7 @@ On all platforms, including Windows, local mode accepts daily and monthly overri
 {"dailyMicrousd":0,"monthlyMicrousd":150000000}
 ```
 
-The optional Worker binding `REBUT_BUDGET_LIMITS` accepts `dailyMicrousd`, `monthlyMicrousd`, or both in the same JSON format. Amounts in both modes are in millionths of a dollar. When the daily amount is `0`, the monthly cap, per-request cap, daily request count, and concurrency limits still apply. The Worker returns HTTP 503 if its binding is invalid.
+The optional Worker binding `REBUT_BUDGET_LIMITS` accepts a JSON object with `dailyMicrousd`, `monthlyMicrousd`, `requestMicrousd`, and `dailyRequests`. Omitted fields keep their values from `REBUT_CONFIG`. Set `requestMicrousd` or `dailyRequests` to `0` to disable its admission check. A zero `dailyMicrousd` disables the daily spending cap. The monthly budget and concurrency limit still apply. Amounts are in millionths of a dollar. The authenticated `GET /admin/budget` response reports `request_limit_microusd` and `daily_request_limit`. The Worker returns HTTP 503 if the binding is invalid.
 
 Run `rebut budget` in either mode to see the daily and monthly spend caps. A `daily_limit_microusd` of `0` means the daily spend cap is off.
 
