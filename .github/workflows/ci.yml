@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         node: [24, 26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,19 +31,61 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:package
+  macos:
+    name: Node 24 → 26 / macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Validate Node 24
+        shell: bash
+        run: |
+          set -x
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+          npm run test:package
+      - name: Set up Node 26
+        id: node26
+        # Run the second suite even if Node 24 failed, and keep the job failure.
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+      - name: Validate Node 26
+        if: ${{ !cancelled() && steps.node26.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -x
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+          npm run test:package
   windows-mcp:
     uses: ./.github/workflows/windows-poc.yml
   verify:
     name: verify
-    needs: [matrix, windows-mcp]
+    needs: [matrix, macos, windows-mcp]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require the test matrix and Windows package probe to pass
+      - name: Require Linux, macOS, and Windows checks to pass
         env:
           MATRIX_RESULT: ${{ needs.matrix.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
           WINDOWS_RESULT: ${{ needs.windows-mcp.result }}
         run: |
-          printf 'Test matrix: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$WINDOWS_RESULT"
-          test "$MATRIX_RESULT" = success && test "$WINDOWS_RESULT" = success
+          printf 'Linux test matrix: %s\nmacOS tests: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$MACOS_RESULT" "$WINDOWS_RESULT"
+          test "$MATRIX_RESULT" = success && test "$MACOS_RESULT" = success && test "$WINDOWS_RESULT" = success
