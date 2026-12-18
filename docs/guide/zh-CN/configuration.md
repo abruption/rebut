@@ -121,7 +121,7 @@ rebut profile set gemini-carbon --provider gemini --model gemini-4-carbon --reas
 {"dailyMicrousd":0,"monthlyMicrousd":150000000}
 ```
 
-可选的 Worker 绑定 `REBUT_BUDGET_LIMITS` 使用相同的 JSON 格式，可指定 `dailyMicrousd`、`monthlyMicrousd` 或两者。两种模式的金额均以百万分之一美元为单位。每日金额设为 `0` 时，月度支出、单次支出、每日请求数和并发上限仍然生效。如果绑定值无效，Worker 会返回 HTTP 503。
+可选的 Worker 绑定 `REBUT_BUDGET_LIMITS` 接受包含 `dailyMicrousd`、`monthlyMicrousd`、`requestMicrousd` 和 `dailyRequests` 的 JSON 对象。省略字段时使用 `REBUT_CONFIG` 中的值。将 `requestMicrousd` 或 `dailyRequests` 设为 `0` 可关闭对应的受理限制。将 `dailyMicrousd` 设为 `0` 可关闭每日支出上限。月度预算和并发上限继续生效。金额单位为百万分之一美元。通过管理员身份验证的 `GET /admin/budget` 可查看 `request_limit_microusd` 和 `daily_request_limit`。绑定无效时，Worker 会返回 HTTP 503。
 
 两种模式都可通过 `rebut budget` 查看每日和每月支出上限。`daily_limit_microusd` 为 `0` 表示每日支出上限已取消。
 

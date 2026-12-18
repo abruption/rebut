@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Profile } from "../src/contracts.js";
-import { parseConfig, ProfilePreflightSchema, ProfileSchema } from "../src/config.js";
+import { applySpendOverrides, parseConfig, ProfilePreflightSchema, ProfileSchema } from "../src/config.js";
 import { SettingsSchema } from "../src/client/settings.js";
 import { ProfileRegistry } from "../src/profiles.js";
 
@@ -15,7 +15,7 @@ const profile: Profile = {
   priceVersion: "test-prices",
 };
 
-it("overrides only Worker spend limits and preserves zero as an explicit value", () => {
+it("validates Worker admission overrides and preserves explicit zero", () => {
   const source = readFileSync("config.example.json", "utf8");
   const original = parseConfig(source);
   const overrides = JSON.stringify({
@@ -34,7 +34,21 @@ it("overrides only Worker spend limits and preserves zero as an explicit value",
     .toBe(original.limits.dailyMicrousd);
   expect(() => parseConfig(source, '{"dailyMicrousd":-1}')).toThrow();
   expect(() => parseConfig(source, '{"monthlyMicrousd":0}')).toThrow();
-  expect(() => parseConfig(source, '{"dailyRequests":0}')).toThrow();
+  expect(parseConfig(source, '{"dailyRequests":0}').limits).toEqual({
+    ...original.limits,
+    dailyRequests: 0,
+  });
+  expect(parseConfig(source, '{"requestMicrousd":0}').limits).toEqual({
+    ...original.limits,
+    requestMicrousd: 0,
+  });
+  expect(parseConfig(source, '{"dailyRequests":500,"requestMicrousd":1000}').limits)
+    .toMatchObject({ dailyRequests: 500, requestMicrousd: 1000 });
+  expect(() => parseConfig(source, '{"dailyRequests":10001}')).toThrow();
+  expect(() => parseConfig(source, '{"requestMicrousd":-1}')).toThrow();
+  expect(() => parseConfig(source, '{"maxConcurrent":0}')).toThrow();
+  expect(() => applySpendOverrides(original.limits, '{"dailyRequests":0}')).toThrow();
+  expect(() => applySpendOverrides(original.limits, '{"requestMicrousd":0}')).toThrow();
 });
 
 it("allows 50,000 output tokens only for the supported provider and model pairs", () => {

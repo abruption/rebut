@@ -121,7 +121,7 @@ Windows를 포함한 모든 플랫폼의 로컬 모드에서 `REBUT_LOCAL_BUDGET
 {"dailyMicrousd":0,"monthlyMicrousd":150000000}
 ```
 
-Worker의 선택적 바인딩 `REBUT_BUDGET_LIMITS`에는 같은 JSON 형식으로 `dailyMicrousd`, `monthlyMicrousd` 또는 둘 다를 지정할 수 있습니다. 로컬과 Worker 모두 금액 단위는 백만분의 1달러입니다. 일일 금액을 `0`으로 지정해도 월간·요청별 지출 한도, 일일 요청 수, 동시 실행 한도는 계속 적용됩니다. 바인딩 값이 잘못되면 Worker는 HTTP 503을 반환합니다.
+Worker의 선택적 바인딩 `REBUT_BUDGET_LIMITS`는 `dailyMicrousd`, `monthlyMicrousd`, `requestMicrousd`, `dailyRequests`를 JSON 객체로 받습니다. 생략한 필드는 `REBUT_CONFIG` 값을 사용합니다. `requestMicrousd` 또는 `dailyRequests`를 `0`으로 지정하면 해당 접수 한도를 해제합니다. `dailyMicrousd`의 `0`은 일일 지출 한도를 해제합니다. 월간 예산과 동시 실행 한도는 계속 적용됩니다. 금액 단위는 백만분의 1달러입니다. 관리자로 인증한 `GET /admin/budget`에서 `request_limit_microusd`와 `daily_request_limit`를 확인할 수 있습니다. 바인딩 값이 잘못되면 Worker는 HTTP 503을 반환합니다.
 
 로컬과 Worker 모두 `rebut budget`에서 일일·월간 지출 한도를 확인할 수 있습니다. `daily_limit_microusd`가 `0`이면 일일 지출 한도가 해제된 상태입니다.
 

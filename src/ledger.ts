@@ -196,11 +196,11 @@ export class Ledger {
             SELECT ?,id,fingerprint,hash,profile,?,?,?,?, 'reserved',amount,amount,metadata${cycleValue}${backgroundColumn}
             FROM incoming
             WHERE NOT EXISTS (SELECT 1 FROM requests WHERE principal=? AND request_id IN (SELECT id FROM incoming))
-            AND (SELECT MAX(amount) FROM incoming) <= ?
+            AND (? = 0 OR (SELECT MAX(amount) FROM incoming) <= ?)
             AND (? = 0 OR COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE day=?),0)+? <= ?)
             AND COALESCE((SELECT SUM(charged_microusd) FROM requests WHERE month=?),0)+? <= ?
             AND (SELECT COUNT(*) FROM requests WHERE state IN ('reserved','unknown'))+? <= ?
-            AND (SELECT COUNT(*) FROM requests WHERE day=?)+? <= ?
+            AND (? = 0 OR (SELECT COUNT(*) FROM requests WHERE day=?)+? <= ?)
             RETURNING *`,
         )
         .bind(
@@ -221,6 +221,7 @@ export class Ledger {
           ...(cycle ? [cycle.start_day] : []),
           principal,
           limits.requestMicrousd,
+          limits.requestMicrousd,
           limits.dailyMicrousd,
           day,
           total,
@@ -230,6 +231,7 @@ export class Ledger {
           limits.monthlyMicrousd,
           requests.length,
           limits.maxConcurrent,
+          limits.dailyRequests,
           day,
           requests.length,
           limits.dailyRequests,

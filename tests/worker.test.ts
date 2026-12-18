@@ -1011,7 +1011,13 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
         bindings: {
           REBUT_CONFIG: JSON.stringify({
             ...cfg,
-            limits: { ...cfg.limits, dailyMicrousd: 1 },
+            limits: {
+              ...cfg.limits,
+              dailyMicrousd: 1,
+              requestMicrousd: 1,
+              dailyRequests: 1,
+              maxConcurrent: 3,
+            },
           }),
           REBUT_BUDGET_LIMITS: spendLimits,
           AUTH_TOKENS: JSON.stringify({
@@ -1027,7 +1033,7 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
       }],
     });
   const overrideWorker = new Miniflare(
-    options('{"dailyMicrousd":0,"monthlyMicrousd":125000000}'),
+    options('{"dailyMicrousd":0,"monthlyMicrousd":125000000,"dailyRequests":0,"requestMicrousd":0}'),
   );
   try {
     const db = await overrideWorker.getD1Database("DB");
@@ -1044,8 +1050,10 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
     expect(await response.json()).toMatchObject({
       daily_limit_microusd: 0,
       monthly_limit_microusd: 125_000_000,
+      daily_request_limit: 0,
+      request_limit_microusd: 0,
       monthly_start_day: 15,
-      max_concurrent: cfg.limits.maxConcurrent,
+      max_concurrent: 3,
     });
 
     const limits = {
@@ -1084,24 +1092,28 @@ it("reports Worker spend overrides and retains the other atomic reservation limi
       diff: "",
       input_sha256: "",
     };
-    input.input_sha256 = await inputHash(input);
-    const review = await overrideWorker.dispatchFetch("http://127.0.0.1/mcp", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-03-26",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name: "review", arguments: input },
-      }),
-    });
-    expect(review.status).toBe(200);
-    const result = await decode(review);
-    expect(providerCalls, JSON.stringify(result)).toBe(1);
-    expect(await ledger.get("test", input.request_id)).not.toBeNull();
+    for (const sequence of [1, 2]) {
+      const request = { ...input, request_id: `${input.request_id}-${sequence}` };
+      request.input_sha256 = await inputHash(request);
+      const review = await overrideWorker.dispatchFetch("http://127.0.0.1/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-03-26",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "review", arguments: request },
+        }),
+      });
+      expect(review.status).toBe(200);
+      const result = await decode(review);
+      expect(providerCalls, JSON.stringify(result)).toBe(sequence);
+      expect((await ledger.get("test", request.request_id))?.reserved_microusd)
+        .toBeGreaterThan(1);
+    }
 
     await overrideWorker.setOptions(options(""));
     const invalid = await budget();
