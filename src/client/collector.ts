@@ -25,6 +25,13 @@ export class ProtectedSourceError extends Error {
     super("Collection blocked: the root or a selected path matches the protected source policy.");
   }
 }
+export class UnsupportedProjectRootError extends Error {
+  constructor() {
+    super(
+      "A filesystem root cannot be used as a project root. Choose a project subdirectory.",
+    );
+  }
+}
 function preflight(files: string[]) {
   for (const relative of files) {
     if (!safePath(relative)) throw new Error("Disallowed source path");
@@ -121,6 +128,10 @@ export async function collect(
     throw new Error("Duplicate source paths");
   preflight(files);
   const canonicalRoot = await realpath(root);
+  // The Win32 parser treats the extended UNC prefix as a share name.
+  const rootForParsing = canonicalRoot.replace(/^\\\\\?\\UNC\\/i, "\\\\");
+  if (rootForParsing === path.parse(rootForParsing).root)
+    throw new UnsupportedProjectRootError();
   // Reject .config itself while allowing an ordinary project below it.
   const rootParts = canonicalRoot.toLowerCase().split(path.sep);
   if (
