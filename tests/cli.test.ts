@@ -13,11 +13,30 @@ import {
   readdir,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, parse as parsePath, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { ReviewInputSchema, inputHash } from "../src/contracts.js";
 const fixtureToken = "synthetic-test-bearer-value-not-real-123456789";
+it("guides users who choose a filesystem root in either collector entry point", async () =>
+  fixture(async (dir) => {
+    const root = parsePath(await realpath(dir)).root;
+    const source = "sample.ts";
+    const script = await realpath(resolve("scripts/collect.ts"));
+    const cliResult = cli(dir, [
+      "collect", "--root", root, "--request-id", "root", "--requirements", "Check", "--", source,
+    ]);
+    const scriptResult = spawnSync(
+      process.execPath,
+      ["--import", "tsx", script, root, "root", "Check", source],
+      { encoding: "utf8" },
+    );
+    for (const result of [cliResult, scriptResult]) {
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.trim()).toBe("A filesystem root cannot be used as a project root. Choose a project subdirectory.");
+    }
+  }));
 it("reports protected collection without writing a bundle or exposing paths", async () =>
   fixture(async (dir) => {
     await writeFile(join(dir, "sample.ts"), "SYNTHETIC_PRIVATE_CONTENT");

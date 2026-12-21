@@ -118,6 +118,8 @@ umask 077
 rebut collect --root /path/to/project --request-id review-001 --requirements 'AC-1: 정렬 순서 유지. AC-2: 빈 결과 보존.' --profile astra-medium -- src/example.ts > /protected/path/review-001.bundle.json
 ```
 
+`--root`에는 프로젝트 디렉터리를 지정하세요. `/`, Windows 드라이브 루트, UNC 공유 루트처럼 파일시스템 루트로 해석되는 경로는 지원하지 않아요. 해당 파일시스템의 프로젝트 하위 디렉터리를 선택하세요.
+
 인용에 원본 경로와 줄 번호를 유지하려면 소스 파일을 원래 상대 경로로 제출합니다. MCP 번들을 직접 구성할 때는 `files[].path`에 원래 상대 경로를, `start_line`에 발췌가 시작하는 실제 줄 번호를 넣고 줄 번호를 덧붙이지 않은 발췌문을 사용합니다. Markdown을 제출하면 지적사항은 그 문서 자체의 경로와 실제 줄 번호를 인용합니다. 본문에 원본 경로를 적어도 해당 소스가 번들에 추가되지는 않습니다.
 
 이슈나 명세에서 사람이 승인한 수락 기준을 사용합니다. 가능하면 구현 전에 그 버전을 패치와 별도로 고정합니다. 패치를 판단하는 데 필요한 파일을 선택하고, 작성자 요약은 기본적으로 `requirements`에서 제외합니다.
