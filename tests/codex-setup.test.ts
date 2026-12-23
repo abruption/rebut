@@ -121,6 +121,37 @@ describe("Codex npx migration", () => {
     expect(await readFile(configPath, "utf8")).toBe(prefix + other);
   });
 
+  it("edits an inline server map during npx migration without rewriting neighbors", async () => {
+    const prefix = "# managed\nscroll_speed = 1.0\nmcp_servers = { other = { command = 'keep' },\n";
+    const suffix = " # other, note\n} # end\n";
+    const inline = '{ command = ' + JSON.stringify(legacy.command) +
+      ', args = ' + JSON.stringify(legacy.args) + ', env = { MODE = "local" } }';
+    const { configPath, options } = await fixture(
+      prefix + "  'rebut' = " + inline + "," + suffix,
+    );
+    await migrateCodexToNpx(options);
+    const text = await readFile(configPath, "utf8");
+    expect(text.startsWith(prefix + "  'rebut' = ")).toBe(true);
+    expect(text.endsWith("," + suffix)).toBe(true);
+    expect(parse(text)).toMatchObject({
+      mcp_servers: { rebut: { command: "npx", env: { MODE: "local" } } },
+    });
+    expect((await migrateCodexToNpx(options)).changed).toBe(false);
+    await removeCodex(options);
+    expect(await readFile(configPath, "utf8")).toBe(prefix + "  " + suffix);
+  });
+
+  it("stops before preparing npx when a dotted inline entry spans siblings", async () => {
+    const source = "mcp_servers = { rebut.command = " + JSON.stringify(legacy.command) +
+      ', other = { command = "keep" }, rebut.args = ' + JSON.stringify(legacy.args) + " }\n";
+    const { configPath, options } = await fixture(source);
+    await expect(migrateCodexToNpx(options)).rejects.toMatchObject({
+      code: "UNSUPPORTED_CONFIG_LAYOUT",
+    });
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    expect(await readdir(options.codexHome)).toEqual(["config.toml"]);
+  });
+
   it("switches an old registration even after its npm prefix disappears", async () => {
     const rebut = {
       ...legacy,
@@ -221,6 +252,94 @@ describe("Codex npx migration", () => {
 });
 
 describe("portable Codex setup", () => {
+  it.each([
+    ["sole implicit server", ""],
+    ["explicit parent", "[mcp_servers]\r\n"],
+    ["another server", "[mcp_servers.other]\r\ncommand = 'keep'\r\n"],
+    ["empty inline map", "mcp_servers = {  } # keep\r\n"],
+    ["inline sibling", 'mcp_servers = { other = { command = "hello, world" } } # keep\r\n'],
+  ])("restores the original config after setup and remove (%s)", async (_, servers) => {
+    const source = "\uFEFF# settings\r\nscroll_speed = 1.0 # float\r\n" +
+      "# [profiles.disabled]\r\n# model = 'custom'\r\n" + servers +
+      "\r\n# next profile\r\n[profiles.work]\r\nmodel = 'example'\r\n";
+    const { configPath, options } = await fixture(source);
+    await setupCodex(options);
+    expect(parse(await readFile(configPath, "utf8"))).toMatchObject({
+      mcp_servers: { rebut: { command: options.nodePath } },
+    });
+    expect((await setupCodex(options)).changed).toBe(false);
+    await removeCodex(options);
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    expect((await removeCodex(options)).changed).toBe(false);
+  });
+
+  it.each([
+    ['mcp_servers = { "rebut" = ', ', other = { command = "keep" } } # keep'],
+    ["mcp_servers = { other = { command = 'a,b' }, rebut = ", ' } # keep'],
+    ['[mcp_servers]\nrebut = ', " # keep\nother = { command = 'sibling' }"],
+    ['mcp_servers."rebut" = ', " # keep"],
+  ])("updates only a single inline value (%s)", async (start, end) => {
+    const prefix = "# prefs\nscroll_speed = 1.0\n" + start;
+    const suffix = end + "\n# profile\n[profiles.work]\nmodel = 'example'\n";
+    const { configPath, options } = await fixture(prefix + '{ command = "old" }' + suffix);
+    const desired = { ...options, replace: true, configDir: 'path with "quotes"' };
+    await setupCodex(desired);
+    const result = await readFile(configPath, "utf8");
+    expect(result.startsWith(prefix)).toBe(true);
+    expect(result.endsWith(suffix)).toBe(true);
+    expect(parse(result)).toMatchObject({
+      mcp_servers: {
+        rebut: {
+          command: options.nodePath,
+          env: { REBUT_CONFIG_DIR: resolve(desired.configDir) },
+        },
+      },
+    });
+    expect((await setupCodex(desired)).changed).toBe(false);
+  });
+
+  it.each([
+    ['rebut = { command = "x" },', " other = { command = 'a,b' }"],
+    ["other = { command = 'a,b' },", ' rebut = { command = "x" }'],
+  ])("removes one inline member and its separator (%s)", async (first, last) => {
+    const prefix = "# settings\nscroll_speed = 1.0\nmcp_servers = {";
+    const suffix = "} # keep at EOF";
+    const { configPath, options } = await fixture(prefix + first + last + suffix);
+    await removeCodex({ ...options, replace: true });
+    const kept = first.startsWith("rebut") ? last : first.slice(0, -1) + " ";
+    expect(await readFile(configPath, "utf8")).toBe(prefix + kept + suffix);
+  });
+
+  it("keeps interleaved siblings when replacing root dotted assignments", async () => {
+    const before = "# preferences\nscroll_speed = 1.0\n";
+    const other = 'mcp_servers.other.command = "other" # leave\n';
+    const { configPath, options } = await fixture(
+      before + 'mcp_servers.rebut.command = "old"\n' + other +
+      'mcp_servers."rebut".args = ["mcp"]\n',
+    );
+    await setupCodex({ ...options, replace: true });
+    const text = await readFile(configPath, "utf8");
+    expect(text.startsWith(before + other)).toBe(true);
+    expect(parse(text)).toMatchObject({
+      mcp_servers: { rebut: { command: options.nodePath } },
+    });
+    await removeCodex(options);
+    expect(await readFile(configPath, "utf8")).toBe(before + other);
+  });
+
+  it("refuses an unsupported inline dotted layout before writing or disclosing values", async () => {
+    const source = '# keep\nmcp_servers = { rebut.command = "synthetic-command", rebut.args = [] }\n';
+    const { configPath, options } = await fixture(source);
+    for (const operation of [setupCodex, removeCodex]) {
+      await expect(operation({ ...options, replace: true })).rejects.toMatchObject({
+        code: "UNSUPPORTED_CONFIG_LAYOUT",
+        message: "Cannot safely edit the Codex configuration. Check the TOML layout. For an inline mcp_servers map, use a single rebut = { ... } member or convert the whole map to tables.",
+      });
+      expect(await readFile(configPath, "utf8")).toBe(source);
+      expect(await readdir(options.codexHome)).toEqual(["config.toml"]);
+    }
+  });
+
   it("creates only the enabled Rebut server with absolute stdio arguments and private permissions", async () => {
     const { options, configPath } = await fixture();
     expect(await setupCodex(options)).toEqual({ configPath, changed: true });
@@ -387,15 +506,45 @@ describe("portable Codex setup", () => {
     expect(await readFile(configPath, "utf8")).toBe(prefix + other);
   });
 
+  it("preserves an absent final newline when replacing the last table", async () => {
+    const source = "# settings\r\n[mcp_servers.rebut]\r\ncommand = 'old'";
+    const { configPath, options } = await fixture(source);
+    await setupCodex({ ...options, replace: true });
+    const updated = await readFile(configPath, "utf8");
+    expect(updated.startsWith("# settings\r\n[mcp_servers.rebut]\r\n")).toBe(true);
+    expect(updated.endsWith("\n")).toBe(false);
+  });
+
+  it("refuses invalid UTF-8 without replacing unrelated comment bytes", async () => {
+    const { configPath, options } = await fixture("");
+    const source = Buffer.from([0x23, 0x20, 0xff, 0x0a]);
+    await writeFile(configPath, source);
+    await expect(setupCodex(options)).rejects.toMatchObject({ code: "INVALID_CONFIG" });
+    expect(await readFile(configPath)).toEqual(source);
+    expect(await readdir(options.codexHome)).toEqual(["config.toml"]);
+  });
+
+  it("leaves another writer's staging file and config intact", async () => {
+    const source = "# settings\n";
+    const { configPath, options } = await fixture(source);
+    const staging = join(options.codexHome, ".rebut-config.tmp");
+    await writeFile(staging, "other writer");
+    await expect(setupCodex(options)).rejects.toMatchObject({ code: "CONFIG_BUSY" });
+    expect(await readFile(staging, "utf8")).toBe("other writer");
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    await rm(staging);
+    expect((await setupCodex(options)).changed).toBe(true);
+  });
+
   it("detects a concurrent edit and leaves the external edit intact without temporary files", async () => {
     const before = 'model = "before"\n';
     const external = 'model = "external edit"\n';
     const { options, configPath } = await fixture(before);
     vi.mocked(readFile)
-      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(Buffer.from(before))
       .mockImplementationOnce(async () => {
         await writeFile(configPath, external);
-        return external;
+        return Buffer.from(external);
       });
     await expect(setupCodex(options)).rejects.toMatchObject({
       code: "CONFIG_CHANGED",

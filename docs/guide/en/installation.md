@@ -91,6 +91,8 @@ rebut doctor --connect
 
 Registration uses `CODEX_HOME` or `~/.codex`; use `--codex-home PATH` for another location. Back up `config.toml` before `setup --replace`. Supply the same custom `REBUT_CONFIG_DIR` in the setup shell. Restart the host after registration; running processes do not reload settings.
 
+Codex setup, removal and migration preserve text outside the registration being edited. If Rebut cannot safely isolate the entry, it stops before saving. Back up `config.toml`. For an inline `mcp_servers` map, group the Rebut fields under one `rebut = { ... }` member or convert the entire map to separate server tables before retrying.
+
 For 0.2.x → 0.3.0, use **Worker code with existing OpenAI configuration → CLI/registration/host restart → Claude key/profile enablement**. From 0.1.x, upgrade the CLI to 0.2.x first for the long deadlines. Provider/HTTP client/Codex tool limits are 1,800/1,830/1,860 seconds. They do not guarantee connection survival; other hosts also need suitable tool limits.
 
 `rebut remove --client codex` removes registration, not settings, credentials, or the ledger. Follow [operations](operations.md) for backups and downgrades.
