@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -10,7 +9,6 @@ import {
   readFile,
   rename,
   unlink,
-  writeFile,
 } from "node:fs/promises";
 import { parse, stringify } from "smol-toml";
 import { parseTOML, type AST } from "toml-eslint-parser";
@@ -179,6 +177,111 @@ function registrationText(replacement: Table, source: string, offset: number) {
     .replaceAll("\n", newline);
 }
 
+function inlineRegistration(replacement: Table): string {
+  // smol-toml emits objects as inline tables in mixed arrays. Extract just the
+  // generated value so quoting, escaping and nested tables use the same codec.
+  const wrapper = stringify({ values: [false, replacement] });
+  const assignment = parseTOML(wrapper, { tomlVersion: "1.1" }).body[0].body[0];
+  if (assignment.type !== "TOMLKeyValue" || assignment.value.type !== "TOMLArray")
+    throw new Error("Unexpected TOML array");
+  const value = assignment.value.elements[1];
+  if (value.type !== "TOMLInlineTable") throw new Error("Unexpected TOML value");
+  return wrapper.slice(...value.range);
+}
+
+function editInlineMap(
+  source: string,
+  map: AST.TOMLInlineTable,
+  tokens: AST.TOMLProgram["tokens"],
+  replacement: Table | undefined,
+): string {
+  const index = map.body.findIndex((field) => keyPath(field)[0] === "rebut");
+  const field = map.body[index];
+  if (!field) {
+    if (!replacement) throw new Error("Missing inline entry");
+    const start = map.range[0] + 1;
+    const member = "rebut = " + inlineRegistration(replacement);
+    return source.slice(0, start) + member + (map.body.length ? "," : "") +
+      source.slice(start);
+  }
+  // A dotted registration can span multiple members of the same inline map.
+  if (field.key.keys.length !== 1) throw new Error("Unsupported inline dotted keys");
+  if (replacement) {
+    const [start, end] = field.value.range;
+    return source.slice(0, start) + inlineRegistration(replacement) + source.slice(end);
+  }
+
+  // Only remove a real separator. Comments and strings can also contain commas.
+  const [start, end] = field.range;
+  const following = tokens.find((token) => token.range[0] >= end);
+  if (following?.value === ",")
+    return source.slice(0, start) + source.slice(end, following.range[0]) +
+      source.slice(following.range[1]);
+  if (index > 0) {
+    const previousEnd = map.body[index - 1].range[1];
+    const comma = tokens.find((token) => token.range[0] >= previousEnd);
+    if (comma?.value !== ",") throw new Error("Missing inline separator");
+    return source.slice(0, comma.range[0]) + source.slice(comma.range[1], start) +
+      source.slice(end);
+  }
+  return source.slice(0, start) + source.slice(end);
+}
+
+function appendRegistration(source: string, replacement: Table) {
+  const block = registrationText(replacement, source, source.length);
+  const separator = source && !source.endsWith("\n")
+    ? (block.includes("\r\n") ? "\r\n" : "\n")
+    : "";
+  return source + separator + block;
+}
+
+function editRegistration(source: string, replacement: Table | undefined) {
+  const syntax = parseTOML(source, { tomlVersion: "1.1" });
+  const targets: (AST.TOMLKeyValue | AST.TOMLTable)[] = [];
+  for (const entry of syntax.body[0].body) {
+    if (entry.type === "TOMLKeyValue") {
+      const [parent, server] = keyPath(entry);
+      if (parent !== "mcp_servers") continue;
+      if (server === "rebut") targets.push(entry);
+      if (server === undefined && entry.value.type === "TOMLInlineTable")
+        return editInlineMap(source, entry.value, syntax.tokens, replacement);
+    } else {
+      const [parent, server] = entry.resolvedKey;
+      if (parent !== "mcp_servers") continue;
+      if (server === "rebut") targets.push(entry);
+      if (server === undefined) {
+        for (const field of entry.body)
+          if (keyPath(field)[0] === "rebut") targets.push(field);
+      }
+    }
+  }
+
+  let edited = "";
+  let cursor = 0;
+  let inserted = false;
+  for (const entry of targets) {
+    if (entry.type === "TOMLKeyValue" && entry.value.type === "TOMLInlineTable" &&
+        keyPath(entry).length === (entry.parent.type === "TOMLTable" ? 1 : 2) &&
+        replacement) {
+      const [start, end] = entry.value.range;
+      return source.slice(0, start) + inlineRegistration(replacement) + source.slice(end);
+    }
+    // Consume the last statement's own line ending, leaving the following
+    // comments, blank lines and the next table's indentation untouched.
+    const start = source.lastIndexOf("\n", entry.range[0] - 1) + 1;
+    const end = source.indexOf("\n", entry.range[1]);
+    edited += source.slice(cursor, start);
+    if (entry.type === "TOMLTable" && replacement && !inserted) {
+      const block = registrationText(replacement, source, start);
+      edited += end < 0 ? block.replace(/\r?\n$/, "") : block;
+      inserted = true;
+    }
+    cursor = end === -1 ? source.length : end + 1;
+  }
+  edited += source.slice(cursor);
+  return replacement && !inserted ? appendRegistration(edited, replacement) : edited;
+}
+
 function render(
   original: string,
   document: Table,
@@ -188,17 +291,9 @@ function render(
   // Keep offsets relative to the text the syntax parser sees.
   const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
   const source = original.slice(bom.length);
-  const append = (text: string) => {
-    if (!replacement) return text;
-    const block = registrationText(replacement, text, text.length);
-    const separator = text && !text.endsWith("\n")
-      ? (block.includes("\r\n") ? "\r\n" : "\n")
-      : "";
-    return text + separator + block;
-  };
-  if (adding) {
+  if (adding && replacement) {
     // Ordinary setup needs no source locations. An inline map cannot be extended.
-    const candidate = append(source);
+    const candidate = appendRegistration(source, replacement);
     try {
       if (equivalent(parse(candidate), document)) return bom + candidate;
     } catch {
@@ -206,45 +301,7 @@ function render(
     }
   }
   try {
-    const entries = parseTOML(source, { tomlVersion: "1.1" }).body[0].body;
-    const targets: (AST.TOMLKeyValue | AST.TOMLTable)[] = [];
-    for (const entry of entries) {
-      if (entry.type === "TOMLKeyValue") {
-        const [parent, server] = keyPath(entry);
-        if (parent !== "mcp_servers") continue;
-        if (server === "rebut") targets.push(entry);
-        // A closed inline server map requires a different edit from a section.
-        if (server === undefined && entry.value.type === "TOMLInlineTable")
-          return stringify(document);
-      } else {
-        const [parent, server] = entry.resolvedKey;
-        if (parent !== "mcp_servers") continue;
-        if (server === "rebut") targets.push(entry);
-        if (server === undefined) {
-          for (const field of entry.body)
-            if (keyPath(field)[0] === "rebut") targets.push(field);
-        }
-      }
-    }
-
-    let edited = "";
-    let cursor = 0;
-    let inserted = false;
-    for (const entry of targets) {
-      // Consume the last statement's own line ending, leaving the following
-      // comments, blank lines and the next table's indentation untouched.
-      const start = source.lastIndexOf("\n", entry.range[0] - 1) + 1;
-      const end = source.indexOf("\n", entry.range[1]);
-      edited += source.slice(cursor, start);
-      if (entry.type === "TOMLTable" && replacement && !inserted) {
-        edited += registrationText(replacement, source, start);
-        inserted = true;
-      }
-      cursor = end === -1 ? source.length : end + 1;
-    }
-    edited += source.slice(cursor);
-    if (!inserted) edited = append(edited);
-
+    const edited = editRegistration(source, replacement);
     const parsed = parse(edited);
     // Removing the last child also removes an implicit parent table.
     if (
@@ -261,11 +318,20 @@ function render(
   }
   throw new CodexSetupError(
     "UNSUPPORTED_CONFIG_LAYOUT",
-    "Cannot safely edit the Codex configuration. Check the TOML layout and use a separate [mcp_servers.rebut] table.",
+    "Cannot safely edit the Codex configuration. Check the TOML layout. For an inline mcp_servers map, use a single rebut = { ... } member or convert the whole map to tables.",
   );
 }
 
 const CHECK_FILE_LIMIT = 8 * 1024 * 1024;
+
+function decodeConfig(bytes: Buffer): string {
+  try {
+    // Retain a leading BOM and reject input that would otherwise lose bytes.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new CodexSetupError("INVALID_CONFIG", "Codex config must be valid UTF-8.");
+  }
+}
 
 async function readConfig(
   path: string,
@@ -278,7 +344,7 @@ async function readConfig(
         "UNSAFE_CONFIG",
         "Codex config must be a regular file.",
       );
-    if (!check) return await readFile(path, "utf8");
+    if (!check) return decodeConfig(await readFile(path));
     const file = await open(
       path,
       constants.O_RDONLY |
@@ -304,7 +370,7 @@ async function readConfig(
             Math.min(65536, CHECK_FILE_LIMIT + 1 - total),
           );
           const { bytesRead } = await file.read(buffer);
-          if (!bytesRead) return Buffer.concat(buffers, total).toString("utf8");
+          if (!bytesRead) return decodeConfig(Buffer.concat(buffers, total));
           buffers.push(buffer.subarray(0, bytesRead));
           total += bytesRead;
         }
@@ -461,8 +527,23 @@ async function update(
     if (migrate) await prepareNpxWorkingDirectory(npxWorkingDirectory(configPath));
     await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
     await chmod(dirname(configPath), 0o700);
-    temporary = join(dirname(configPath), `.rebut-config-${randomUUID()}.tmp`);
-    await writeFile(temporary, output, { mode: 0o600, flag: "wx" });
+    // Exclusive staging serializes Rebut writers through the final comparison
+    // and rename. Only clean up the staging file if we created it.
+    const staging = join(dirname(configPath), ".rebut-config.tmp");
+    const staged = await open(staging, "wx", 0o600).catch((error) => {
+      if (error.code === "EEXIST")
+        throw new CodexSetupError(
+          "CONFIG_BUSY",
+          "Codex configuration update in progress. Retry after it finishes. If interrupted, check .rebut-config.tmp before retrying.",
+        );
+      throw error;
+    });
+    temporary = staging;
+    try {
+      await staged.writeFile(output);
+    } finally {
+      await staged.close();
+    }
     if ((await readConfig(configPath)) !== original) {
       throw new CodexSetupError(
         "CONFIG_CHANGED",

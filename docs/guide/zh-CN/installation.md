@@ -91,6 +91,8 @@ rebut doctor --connect
 
 注册使用 `CODEX_HOME` 或 `~/.codex`，其他位置用 `--codex-home PATH`。执行 `setup --replace` 前备份整个 `config.toml`，并在 setup 所在 shell 提供相同的自定义 `REBUT_CONFIG_DIR`。注册后重启宿主；运行中的进程不会重载设置。
 
+注册、移除或迁移 Codex 配置时，Rebut 会保留目标条目之外的文本。如果无法安全地定位条目，操作会在保存前停止。请备份 `config.toml`。如果 `mcp_servers` 是内联表，请将 Rebut 设置合并为一个 `rebut = { ... }` 条目，或将整个映射改为每个服务器一个独立的表，然后重试。
+
 0.2.x → 0.3.0 按 **保持 OpenAI 配置更新 Worker 代码 → CLI/注册/重启宿主 → 启用 Claude 密钥和配置档** 更新。0.1.x 用户先升级 CLI 到 0.2.x 以获得较长的期限。供应商/HTTP 客户端/Codex 工具限制分别为 1,800/1,830/1,860 秒，不保证网络连接持续存在；其他宿主也需设置适合长审查的期限。
 
 `rebut remove --client codex` 仅删除注册，不删除设置、凭据或账本。备份与降级见[运维](operations.md)。
