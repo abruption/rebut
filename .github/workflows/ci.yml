@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         node: [24, 26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,19 +31,120 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:package
+  macos:
+    name: Node 24 → 26 / macos-latest
+    # The owner approved a macOS runner capacity exception for these two PRs.
+    if: >-
+      ${{
+        github.event_name != 'pull_request' ||
+        github.repository != 'abruption/rebut' ||
+        github.event.pull_request.head.repo.full_name != github.repository ||
+        github.base_ref != 'main' ||
+        !(
+          (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
+          (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
+        )
+      }}
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out for Node 24
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: node24
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: node24/package-lock.json
+      - name: Validate Node 24
+        id: suite24
+        working-directory: node24
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -x
+          node -p 'process.version'
+          test "$(node -p 'process.versions.node.split(".")[0]')" = 24
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+          npm run test:package
+      # Start with a separate checkout even if the first suite failed.
+      - name: Check out for Node 26
+        id: checkout26
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: node26
+          persist-credentials: false
+      - name: Set up Node 26
+        id: node26
+        if: ${{ !cancelled() && steps.checkout26.outcome == 'success' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          # The runner's npm cache was already restored for the same lockfile.
+          package-manager-cache: false
+      - name: Validate Node 26
+        id: suite26
+        if: ${{ !cancelled() && steps.node26.outcome == 'success' }}
+        working-directory: node26
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -x
+          node -p 'process.version'
+          test "$(node -p 'process.versions.node.split(".")[0]')" = 26
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+          npm run test:package
+      - name: Require both macOS suites to pass
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          NODE24_RESULT: ${{ steps.suite24.outcome }}
+          NODE26_RESULT: ${{ steps.suite26.outcome }}
+        run: |
+          printf 'Node 24: %s\nNode 26: %s\n' "$NODE24_RESULT" "$NODE26_RESULT"
+          test "$NODE24_RESULT" = success
+          test "$NODE26_RESULT" = success
   windows-mcp:
     uses: ./.github/workflows/windows-poc.yml
   verify:
     name: verify
-    needs: [matrix, windows-mcp]
+    needs: [matrix, macos, windows-mcp]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require the test matrix and Windows package probe to pass
+      - name: Require Linux, macOS, and Windows checks to pass
         env:
           MATRIX_RESULT: ${{ needs.matrix.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
           WINDOWS_RESULT: ${{ needs.windows-mcp.result }}
+          MACOS_SKIP_APPROVED: >-
+            ${{
+              github.event_name == 'pull_request' &&
+              github.repository == 'abruption/rebut' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.base_ref == 'main' &&
+              (
+                (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
+                (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
+              )
+            }}
         run: |
-          printf 'Test matrix: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$WINDOWS_RESULT"
-          test "$MATRIX_RESULT" = success && test "$WINDOWS_RESULT" = success
+          printf 'Linux test matrix: %s\nmacOS tests: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$MACOS_RESULT" "$WINDOWS_RESULT"
+          test "$MATRIX_RESULT" = success
+          test "$WINDOWS_RESULT" = success
+          if [ "$MACOS_SKIP_APPROVED" = true ] && [ "$MACOS_RESULT" = skipped ]; then
+            printf '%s\n' 'macOS was skipped under the approved runner capacity exception.'
+          else
+            test "$MACOS_RESULT" = success
+          fi
