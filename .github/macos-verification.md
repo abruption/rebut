@@ -2,9 +2,15 @@
 
 Run the macOS suite on the repository owner's ARM64 Mac. The required `verify` check reads the owner's latest `rebut/macos-arm64-local` commit status. A missing result, a failed or pending status, and a result for another commit fail the check. Linux and Windows still run through GitHub Actions.
 
+## Choose the execution environment
+
+Use a disposable ARM64 macOS VM for candidates with external contributions, code or dependencies that the owner has not already trusted to run with their OS privileges, or uncertain provenance. Give the guest an empty home directory, access to the public source and npm registry, and no host folders, host accounts, authentication agents, GitHub credentials, or other secrets. Run both worktrees inside the guest. Preserve only sanitized test evidence and shut down and destroy the guest before using the authenticated GitHub session on the host to report the result. Detached worktrees keep build outputs separate. Repository-defined npm commands execute candidate code even with install lifecycle scripts disabled, so worktrees alone provide no security isolation.
+
+Run directly on the Mac only when the owner already trusts the entire candidate and its dependencies for host execution. Verify the candidate's exact SHA and its inputs against that trusted source before running it.
+
 ## Test the CI commit
 
-1. Open the candidate Actions run and find **Local macOS verification commit** in the `verify` log. Use that full SHA. For a pull request it is the test merge commit, and for a push it is the pushed commit. Confirm that the commit you are about to run is the reviewed candidate.
+1. Open the candidate Actions run and find **Local macOS verification commit** in the `verify` log. Use that full SHA. For a pull request it is the test merge commit, and for a push it is the pushed commit.
 2. Fetch that commit and use two fresh, detached worktrees outside any active checkout. Confirm `git rev-parse HEAD` in each worktree equals the SHA from the log. Use one worktree for Node 24 and the other for Node 26.
 3. With the corresponding Node installation selected in each worktree, run the sequence below. Set `expected_node_major` to `24` in the first worktree and to `26` in the second. Keep the command output and exit results with the commit SHA, architecture, and Node versions.
 
