@@ -43,7 +43,11 @@ import {
   removeCodex,
   CodexSetupError,
 } from "./client/codex.js";
-import { collect, ProtectedSourceError } from "./client/collector.js";
+import {
+  collect,
+  ProtectedSourceError,
+  UnsupportedProjectRootError,
+} from "./client/collector.js";
 import { ReviewInputSchema, ReviewResultFormatSchema, type ReviewInput } from "./contracts.js";
 import { hasCompletedReview, toolPayload } from "./client/tool-result.js";
 import {
@@ -1088,7 +1092,8 @@ export async function runCli(args: string[]): Promise<void> {
   throw new CliError("Unknown command. Run rebut --help.");
 }
 export function safeError(error: unknown): string {
-  if (error instanceof ProtectedSourceError) return error.message;
+  if (error instanceof ProtectedSourceError || error instanceof UnsupportedProjectRootError)
+    return error.message;
   if (error instanceof CliError || error instanceof UpdateError || error instanceof ReviewPresetError)
     return error.message;
   if (
