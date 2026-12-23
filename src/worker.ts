@@ -212,7 +212,7 @@ export default {
       };
       const handler = createMcpHandler(
         () => {
-          const server = new McpServer({ name: "rebut", version: "0.8.4" });
+          const server = new McpServer({ name: "rebut", version: "0.8.5" });
           const singleReview = async (
             reviewHandler: typeof handleReview,
             input: unknown,
