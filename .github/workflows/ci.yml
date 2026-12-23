@@ -33,17 +33,15 @@ jobs:
       - run: npm run test:package
   macos:
     name: Node 24 → 26 / macos-latest
-    # The owner approved a macOS runner capacity exception for these two PRs.
+    # The maintainer approved a macOS runner capacity exception for the 0.8.5 release PR.
     if: >-
       ${{
         github.event_name != 'pull_request' ||
         github.repository != 'abruption/rebut' ||
         github.event.pull_request.head.repo.full_name != github.repository ||
         github.base_ref != 'main' ||
-        !(
-          (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
-          (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
-        )
+        github.event.pull_request.number != 186 ||
+        github.head_ref != 'chore/185-release-0.8.5'
       }}
     runs-on: macos-latest
     timeout-minutes: 35
@@ -134,10 +132,8 @@ jobs:
               github.repository == 'abruption/rebut' &&
               github.event.pull_request.head.repo.full_name == github.repository &&
               github.base_ref == 'main' &&
-              (
-                (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
-                (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
-              )
+              github.event.pull_request.number == 186 &&
+              github.head_ref == 'chore/185-release-0.8.5'
             }}
         run: |
           printf 'Linux test matrix: %s\nmacOS tests: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$MACOS_RESULT" "$WINDOWS_RESULT"
