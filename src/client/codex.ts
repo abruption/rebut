@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { parse, stringify } from "smol-toml";
+import { parseTOML, type AST } from "toml-eslint-parser";
 import { LOCAL_BUDGET_ENV } from "../config.js";
 import { CODEX_TOOL_TIMEOUT_SECONDS } from "../timeouts.js";
 import { inspectLauncher } from "./setup-check.js";
@@ -162,90 +163,106 @@ function matchesRemoval(existing: unknown, desired: Table, entrypoint: string) {
   );
 }
 
-// Recognize table headers only outside TOML strings, including multiline strings.
-// Parsing each candidate lets the TOML parser handle quoted and dotted table keys.
-function headers(source: string): { start: number; path: string[] }[] {
-  const result: { start: number; path: string[] }[] = [];
-  let quote = "",
-    triple = false,
-    lineStart = true;
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i];
-    if (quote) {
-      if (quote === '"' && c === "\\") {
-        i++;
-        continue;
-      }
-      if (triple ? source.slice(i, i + 3) === quote.repeat(3) : c === quote) {
-        if (triple) i += 2;
-        quote = "";
-        triple = false;
-      }
-      if (c === "\n") lineStart = true;
-      continue;
-    }
-    if (c === "\n") {
-      lineStart = true;
-      continue;
-    }
-    if (lineStart && (c === " " || c === "\t" || c === "\r")) continue;
-    if (lineStart && c === "[") {
-      const end = source.indexOf("\n", i);
-      const line = source.slice(i, end < 0 ? source.length : end);
-      try {
-        let value: unknown = parse(line + "\n");
-        const path: string[] = [];
-        while (table(value) && Object.keys(value).length === 1) {
-          const key = Object.keys(value)[0];
-          path.push(key);
-          value = value[key];
-        }
-        if (path.length && (table(value) || Array.isArray(value)))
-          result.push({ start: i, path });
-      } catch {
-        /* An array value can also begin with an opening bracket. */
-      }
-    }
-    lineStart = false;
-    if (c === "#") {
-      const end = source.indexOf("\n", i);
-      i = end < 0 ? source.length : end - 1;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      triple = source.slice(i, i + 3) === c.repeat(3);
-      if (triple) i += 2;
-    }
-  }
-  return result;
+function keyPath(entry: AST.TOMLKeyValue) {
+  return entry.key.keys.map((key) =>
+    key.type === "TOMLBare" ? key.name : key.value,
+  );
+}
+
+function registrationText(replacement: Table, source: string, offset: number) {
+  const end = source.indexOf("\n", offset);
+  const lineBreak = end < 0 ? source.lastIndexOf("\n") : end;
+  const newline = source[lineBreak - 1] === "\r" ? "\r\n" : "\n";
+  // The editor leaves inter-table whitespace in place on later replacements.
+  return stringify({ mcp_servers: { rebut: replacement } })
+    .replaceAll("\n\n[", "\n[")
+    .replaceAll("\n", newline);
 }
 
 function render(
-  source: string,
+  original: string,
   document: Table,
   replacement: Table | undefined,
+  adding: boolean,
 ): string {
-  const sections = headers(source);
-  const targets = sections.filter(
-    (section) =>
-      section.path[0] === "mcp_servers" && section.path[1] === "rebut",
-  );
-  let edited = source;
-  for (let i = targets.length - 1; i >= 0; i--) {
-    const target = targets[i];
-    const index = sections.indexOf(target);
-    edited =
-      edited.slice(0, target.start) +
-      edited.slice(sections[index + 1]?.start ?? source.length);
-  }
-  if (replacement) {
-    edited += `${edited.length && !edited.endsWith("\n") ? "\n" : ""}\n${stringify({ mcp_servers: { rebut: replacement } })}`;
+  // Keep offsets relative to the text the syntax parser sees.
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = original.slice(bom.length);
+  const append = (text: string) => {
+    if (!replacement) return text;
+    const block = registrationText(replacement, text, text.length);
+    const separator = text && !text.endsWith("\n")
+      ? (block.includes("\r\n") ? "\r\n" : "\n")
+      : "";
+    return text + separator + block;
+  };
+  if (adding) {
+    // Ordinary setup needs no source locations. An inline map cannot be extended.
+    const candidate = append(source);
+    try {
+      if (equivalent(parse(candidate), document)) return bom + candidate;
+    } catch {
+      // Locate the existing map below.
+    }
   }
   try {
-    if (equivalent(parse(edited), document)) return edited;
+    const entries = parseTOML(source, { tomlVersion: "1.1" }).body[0].body;
+    const targets: (AST.TOMLKeyValue | AST.TOMLTable)[] = [];
+    for (const entry of entries) {
+      if (entry.type === "TOMLKeyValue") {
+        const [parent, server] = keyPath(entry);
+        if (parent !== "mcp_servers") continue;
+        if (server === "rebut") targets.push(entry);
+        // A closed inline server map requires a different edit from a section.
+        if (server === undefined && entry.value.type === "TOMLInlineTable")
+          return stringify(document);
+      } else {
+        const [parent, server] = entry.resolvedKey;
+        if (parent !== "mcp_servers") continue;
+        if (server === "rebut") targets.push(entry);
+        if (server === undefined) {
+          for (const field of entry.body)
+            if (keyPath(field)[0] === "rebut") targets.push(field);
+        }
+      }
+    }
+
+    let edited = "";
+    let cursor = 0;
+    let inserted = false;
+    for (const entry of targets) {
+      // Consume the last statement's own line ending, leaving the following
+      // comments, blank lines and the next table's indentation untouched.
+      const start = source.lastIndexOf("\n", entry.range[0] - 1) + 1;
+      const end = source.indexOf("\n", entry.range[1]);
+      edited += source.slice(cursor, start);
+      if (entry.type === "TOMLTable" && replacement && !inserted) {
+        edited += registrationText(replacement, source, start);
+        inserted = true;
+      }
+      cursor = end === -1 ? source.length : end + 1;
+    }
+    edited += source.slice(cursor);
+    if (!inserted) edited = append(edited);
+
+    const parsed = parse(edited);
+    // Removing the last child also removes an implicit parent table.
+    if (
+      !replacement &&
+      !Object.hasOwn(parsed, "mcp_servers") &&
+      table(document.mcp_servers) &&
+      Object.keys(document.mcp_servers).length === 0
+    ) {
+      parsed.mcp_servers = {};
+    }
+    if (equivalent(parsed, document)) return bom + edited;
   } catch {
-    /* Inline or dotted assignments require rewriting their containing table. */
+    // Parser diagnostics can contain private configuration values.
   }
-  return stringify(document);
+  throw new CodexSetupError(
+    "UNSUPPORTED_CONFIG_LAYOUT",
+    "Cannot safely edit the Codex configuration. Check the TOML layout and use a separate [mcp_servers.rebut] table.",
+  );
 }
 
 const CHECK_FILE_LIMIT = 8 * 1024 * 1024;
@@ -439,6 +456,7 @@ async function update(
       original ?? "",
       document,
       remove ? undefined : replacement,
+      existing === undefined,
     );
     if (migrate) await prepareNpxWorkingDirectory(npxWorkingDirectory(configPath));
     await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });

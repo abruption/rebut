@@ -67,6 +67,60 @@ describe("Codex npx migration", () => {
     ],
   };
 
+  it.each(["replace", "remove", "migrate"])(
+    "preserves adjacent managed blocks and trailing notes on %s",
+    async (operation) => {
+      const aptly =
+        "# aptly managed MCP start v1\r\n" +
+        "  [mcp_servers.aptly]\r\ncommand = 'aptly'\r\n" +
+        "# aptly managed MCP end v1\r\n";
+      const notes = "\r\n  # [mcp_servers.disabled]\r\n# command = 'off'\r\n";
+      const registration = stringify({ mcp_servers: { rebut: legacy } })
+        .replaceAll("\n", "\r\n");
+      for (const aptlyFirst of [true, false]) {
+        const before = aptlyFirst ? aptly : "";
+        const after = notes + (aptlyFirst ? "# end" : aptly);
+        const { configPath, options } = await fixture(before + registration + after);
+        if (operation === "remove") {
+          await removeCodex({ ...options, replace: true });
+        } else if (operation === "migrate") {
+          await migrateCodexToNpx(options);
+        } else {
+          await setupCodex({ ...options, replace: true });
+        }
+        const text = await readFile(configPath, "utf8");
+        expect(text.startsWith(before)).toBe(true);
+        expect(text.endsWith(after)).toBe(true);
+        const servers = parse(text).mcp_servers as Record<string, unknown>;
+        expect(servers.aptly).toEqual({ command: "aptly" });
+        if (operation !== "remove") {
+          expect(servers.rebut).toMatchObject({
+            command: operation === "migrate" ? "npx" : options.nodePath,
+          });
+          await removeCodex(options);
+        }
+        expect(await readFile(configPath, "utf8")).toBe(before + after);
+      }
+    },
+  );
+
+  it("migrates dotted fields and nested tables with an intervening server", async () => {
+    const prefix = '# keep\n[mcp_servers]\n';
+    const fields = stringify({ ...legacy }).replace(/^(command|args) =/gm, 'rebut.$1 =');
+    const other = '\n# other\n[mcp_servers.other]\ncommand = "other"\n';
+    const { configPath, options } = await fixture(
+      prefix + fields + other + '[mcp_servers."rebut".env]\nMODE = "local" # owned',
+    );
+    await migrateCodexToNpx(options);
+    const output = await readFile(configPath, "utf8");
+    expect(output.startsWith(prefix + other)).toBe(true);
+    expect(parse(output)).toMatchObject({
+      mcp_servers: { rebut: { command: "npx", env: { MODE: "local" } } },
+    });
+    await removeCodex(options);
+    expect(await readFile(configPath, "utf8")).toBe(prefix + other);
+  });
+
   it("switches an old registration even after its npm prefix disappears", async () => {
     const rebut = {
       ...legacy,
@@ -297,6 +351,40 @@ describe("portable Codex setup", () => {
       command: "keep",
       env: { SECRET: "private-value" },
     });
+  });
+
+  it("edits only real Rebut sections across multiline values and quoted keys", async () => {
+    const prefix = '\uFEFF# preferences\nnotes = """\n[mcp_servers.rebut]\n"""\n';
+    const between = "\n# between tables\n";
+    const suffix = '\n# other\n[mcp_servers."rebut.env"]\ncommand = "keep"\n# final';
+    const { configPath, options } = await fixture(
+      prefix +
+      '  [mcp_servers."rebut"] # custom\nargs = [\n  ["inner"]\n]\n' +
+      'note = """\n# text inside a string""" # owned\n' +
+      between + "[mcp_servers.rebut.env]\nA = 'synthetic'\n" + suffix,
+    );
+    await setupCodex({ ...options, replace: true, configDir: "sample" });
+    const first = await readFile(configPath, "utf8");
+    await setupCodex({ ...options, replace: true });
+    await setupCodex({ ...options, replace: true, configDir: "sample" });
+    expect(await readFile(configPath, "utf8")).toBe(first);
+    await removeCodex({ ...options, configDir: "sample" });
+    expect(await readFile(configPath, "utf8")).toBe(prefix + between + suffix);
+  });
+
+  it("keeps the local line ending with a child table before its parent", async () => {
+    const prefix = "# preferences\n";
+    const other = '# other\r\n[mcp_servers.other]\r\ncommand = "other"\r\n';
+    const { configPath, options } = await fixture(
+      prefix + "[mcp_servers.rebut.env]\r\nK = 'old'\r\n" +
+      other + '[mcp_servers.rebut]\r\ncommand = "old" # owned',
+    );
+    await setupCodex({ ...options, replace: true });
+    const after = await readFile(configPath, "utf8");
+    expect(after.startsWith(prefix + "[mcp_servers.rebut]\r\n")).toBe(true);
+    expect(after.endsWith(other)).toBe(true);
+    await removeCodex(options);
+    expect(await readFile(configPath, "utf8")).toBe(prefix + other);
   });
 
   it("detects a concurrent edit and leaves the external edit intact without temporary files", async () => {
