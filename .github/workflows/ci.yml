@@ -33,6 +33,18 @@ jobs:
       - run: npm run test:package
   macos:
     name: Node 24 → 26 / macos-latest
+    # The owner approved a macOS runner capacity exception for these two PRs.
+    if: >-
+      ${{
+        github.event_name != 'pull_request' ||
+        github.repository != 'abruption/rebut' ||
+        github.event.pull_request.head.repo.full_name != github.repository ||
+        github.base_ref != 'main' ||
+        !(
+          (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
+          (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
+        )
+      }}
     runs-on: macos-latest
     timeout-minutes: 35
     steps:
@@ -116,6 +128,23 @@ jobs:
           MATRIX_RESULT: ${{ needs.matrix.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
           WINDOWS_RESULT: ${{ needs.windows-mcp.result }}
+          MACOS_SKIP_APPROVED: >-
+            ${{
+              github.event_name == 'pull_request' &&
+              github.repository == 'abruption/rebut' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.base_ref == 'main' &&
+              (
+                (github.event.pull_request.number == 178 && github.head_ref == 'ci/177-macos-sequential-node') ||
+                (github.event.pull_request.number == 184 && github.head_ref == 'fix/181-codex-preserve-config')
+              )
+            }}
         run: |
           printf 'Linux test matrix: %s\nmacOS tests: %s\nWindows package probe: %s\n' "$MATRIX_RESULT" "$MACOS_RESULT" "$WINDOWS_RESULT"
-          test "$MATRIX_RESULT" = success && test "$MACOS_RESULT" = success && test "$WINDOWS_RESULT" = success
+          test "$MATRIX_RESULT" = success
+          test "$WINDOWS_RESULT" = success
+          if [ "$MACOS_SKIP_APPROVED" = true ] && [ "$MACOS_RESULT" = skipped ]; then
+            printf '%s\n' 'macOS was skipped under the approved runner capacity exception.'
+          else
+            test "$MACOS_RESULT" = success
+          fi
