@@ -142,7 +142,9 @@ Worker では新しいコードをデプロイし、D1 マイグレーション 
 | diff / 要件       | 100,000 / 16,000 文字 |
 | 転送エンベロープ  | 160,000 bytes         |
 
-SHA-256 はマスク後の `{schema_version,provider,task_kind,requirements,files,diff}` を JavaScript で空白なしの JSON にした UTF-8 バイト列から計算します。ファイルのキー順は `{path,start_line,content}` です。入力スキーマ 1 では `provider` を省きます。拡張出力を選んだ場合は最後に `result_format` を追加し、キー順は `{version,criterion_ids}`、基準 ID の配列順は入力どおりです。リクエスト ID とプロファイルはハッシュの対象外です。入力の `schema_version` と出力の `result_format.version` は別々の値です。 [完全なスキーマ](../../../src/contracts.ts)を参照してください。
+入力スキーマ 1・2 では、SHA-256 はマスク後の `{schema_version,provider,task_kind,requirements,files,diff}` を JavaScript で空白なしの JSON にした UTF-8 バイト列から計算します。ファイルのキー順は `{path,start_line,content}` です。入力スキーマ 1 では `provider` を省きます。拡張出力を選んだ場合は最後に `result_format` を追加し、キー順は `{version,criterion_ids}`、基準 ID の配列順は入力どおりです。リクエスト ID とプロファイルはハッシュの対象外です。入力の `schema_version` と出力の `result_format.version` は別々の値です。 [完全なスキーマ](../../../src/contracts.ts)を参照してください。
+
+スキーマ 3 は `provider` の直後に `profile` と `profile_pin`（`revision,digest_version,digest` の順）を追加します。`gemini_background:true` を指定した場合は `task_kind` の前に含めます。ダイジェスト版 1 は `domain:"rebut-profile-v1",id,provider,model,reasoning,maxOutputTokens,inputMicrousdPerMillion,outputMicrousdPerMillion,priceVersion` 順の UTF-8 コンパクト JSON の SHA-256 です。省略したプロバイダーは `openai`、推論は `null` に正規化します。リビジョンは別に保持します。
 
 入力スキーマ 2 で従来の出力を使う例です。
 
@@ -155,10 +157,10 @@ SHA-256 はマスク後の `{schema_version,provider,task_kind,requirements,file
 | CLI とバックエンド | 対応する出力 |
 | --- | --- |
 | v0.5.0 CLI と対応するローカルランタイムまたは Worker | 従来の出力 |
-| 更新した CLI と v0.5.0 Worker | 既定値または `--output-schema 1` |
+| 更新した CLI と v0.5.0 Worker (`--bundle-schema 2`) | 既定値または `--output-schema 1` |
 | 更新した CLI と拡張出力に対応したローカルランタイムまたは Worker | 従来の出力、または `--criterion-id ID` で選ぶ拡張出力 |
 
-収集時にプロファイル ID とプロバイダーを固定します。バックエンドは最初の予約直前に現在のプロファイルからモデル、推論レベル、料金を取得します。記録済みのリクエストには元の ID のメタデータを返します。
+`rebut collect` の既定は入力スキーマ 3 です。プロファイル ID、プロバイダー、リビジョン、実行・料金設定のバージョン付きダイジェストを固定します。バックエンドは受付前に一度解決し、そのスナップショットで実行・計上します。リビジョンまたはダイジェストが異なるとキー取得・予約前に `profile_mismatch` を返します。設定が同じでもリビジョンの変更は不一致です。同時提出の可能性があれば同じバックエンドで元の ID の `review_status` を確認し、変更を確認・承認して不確実性を解消してから再収集してください。受付済みの要求には保存済みメタデータを返します。
 
 シェルで自動化する場合、`rebut review --strict-exit` は指定形式の完了本文があるときだけ終了コード 0 を返します。再送で本文のない `completed` メタデータが返った場合は、0 以外で終了します。標準出力の JSON 形式は変わりません。不明な結果は JSON の状態を確認し、元のリクエスト ID で照会してください。
 
@@ -179,6 +181,8 @@ Claude は standard tier/global geo の Messages API を使い、ツールやプ
 
 API 費用・クレジット適用は [Claude Console 請求案内](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage)で確認し、Rebut API 呼び出しと Claude Code サブスクリプション使用量を区別してください。
 
-新規 schema 2 バンドルはプロバイダーを固定してハッシュに含めます。収集時に選択したバックエンドのプロファイルを参照するため、Worker では接続トークンが必要です。提出時に供給先が変わっていればキー読み込み・予約前に `provider_mismatch` で拒否します。旧 schema 1 の新規要求は OpenAI のみとし、提出済み ID は元のバンドルでメタデータを照会できます。変更を確認してから新バンドルを収集してください。
+入力スキーマ 2 はプロバイダーをハッシュに含めます。旧形式との互換性が明示的に必要な場合は `collect --bundle-schema 2` を使います。開発用の `npm run collect` も旧形式を生成します。Worker の収集には接続トークンが必要です。プロバイダー変更時はキー取得・予約前に `provider_mismatch` で拒否します。旧スキーマ 1 の新規要求は OpenAI 専用です。受付済み ID の照会には元のバンドルを使います。
+
+Worker はスキーマ 3 対応コードを先にデプロイし、`REBUT_PROFILE_PIN_ADMISSION=true` でピンの公開と新規受付を有効にします。ローカルでは自動で有効になります。`rebut profile list --with-pin` は `x-rebut-profile-pin: 1` を使います。既存の一覧形式を維持し、ピンがない場合は自動で旧形式に切り替えず収集に失敗します。スキーマ 3 受付後は新規受付を停止しても復旧・再開可能なバックエンドを維持します。互換期間の新規旧形式要求は `profile_pin: null` を記録します。Worker の `REBUT_REQUIRE_PROFILE_PIN=true` またはローカルの `rebut set require-profile-pin true` で既存 ID 確認後の新規旧形式受付を拒否できます。
 
 ローカル収集はプロファイルストアを初期化する場合があります。schema 1 のハッシュは provider を含めず旧順序を維持します。

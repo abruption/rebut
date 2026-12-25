@@ -142,7 +142,9 @@ For a Worker, deploy the new code and apply D1 migration `0003_budget_cycle.sql`
 | Diff / requirements   | 100,000 / 16,000 characters |
 | Transport envelope    | 160,000 bytes               |
 
-SHA-256 uses UTF-8 bytes from compact JavaScript JSON serialization of masked `{schema_version,provider,task_kind,requirements,files,diff}`, with file keys ordered `{path,start_line,content}`. Input schema 1 omits `provider`. When selected, append `result_format` with keys ordered `{version,criterion_ids}` and preserve the criterion ID order. The request ID and profile stay outside the hash. Input `schema_version` and output `result_format.version` are separate. See [the full schema](../../../src/contracts.ts).
+For input schemas 1 and 2, SHA-256 uses UTF-8 bytes from compact JavaScript JSON serialization of masked `{schema_version,provider,task_kind,requirements,files,diff}`, with file keys ordered `{path,start_line,content}`. Input schema 1 omits `provider`. When selected, append `result_format` with keys ordered `{version,criterion_ids}` and preserve the criterion ID order. The request ID and profile stay outside the hash. Input `schema_version` and output `result_format.version` are separate. See [the full schema](../../../src/contracts.ts).
+
+Schema 3 adds `profile` and `profile_pin` (ordered `revision,digest_version,digest`) immediately after `provider`. If selected, `gemini_background:true` precedes `task_kind`. The digest version 1 is SHA-256 of compact UTF-8 JSON with fields in this order: `domain:"rebut-profile-v1",id,provider,model,reasoning,maxOutputTokens,inputMicrousdPerMillion,outputMicrousdPerMillion,priceVersion`. Missing provider is normalized to `openai` and missing reasoning to `null`. The revision is separate from the digest.
 
 Base example with input schema 2 and legacy output:
 
@@ -155,10 +157,10 @@ SHA-256 examples for this material: schema 1 without `provider` → `412b5f538cf
 | Client and backend | Compatible output |
 | --- | --- |
 | v0.5.0 CLI with a supported local runtime or Worker | Legacy |
-| Updated CLI with a v0.5.0 Worker | Legacy default or `--output-schema 1` |
+| Updated CLI with a v0.5.0 Worker (`--bundle-schema 2`) | Legacy default or `--output-schema 1` |
 | Updated CLI with an extended-output-capable local runtime or Worker | Legacy or extended via `--criterion-id ID` |
 
-Collection freezes the profile ID and provider. The backend resolves the current model, reasoning, and rates immediately before the first reservation. Requests already in the ledger return their saved metadata for the original ID.
+Schema 3 is the default for `rebut collect`. It freezes the profile ID, provider, revision and a versioned digest of the execution and pricing settings. The backend resolves the profile once before admission and uses that snapshot for execution and accounting. A changed revision or digest returns `profile_mismatch` before key lookup or reservation. Even an identical configuration with a new revision is a mismatch. Check `review_status` with the original ID on the same backend if submission may have occurred concurrently. Inspect the changed settings, obtain confirmation, and collect again only after resolving uncertainty. Previously admitted requests return their saved metadata.
 
 For shell automation, `rebut review --strict-exit` exits 0 only with a completed review body in the requested format. A repeated request can return `completed` metadata without a body and exits nonzero in strict mode. Stdout stays in the same JSON format. Inspect its status and use the original ID to look up uncertain requests.
 
@@ -179,6 +181,8 @@ Claude uses the Messages API with standard tier/global geo and no tools or promp
 
 Check [Claude Console billing](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage) for API costs and credit eligibility. Rebut API calls are distinct from Claude Code subscription usage.
 
-New schema 2 bundles freeze the provider and include it in the hash. Collection reads profile metadata from the selected backend, so Worker collection requires its access token. If the profile’s provider has changed since collection, Rebut returns `provider_mismatch` before loading a key or reserving budget. New legacy schema 1 requests are OpenAI-only; previously submitted IDs retain metadata access with their original bundle. Confirm a provider change before collecting a new bundle.
+Schema 2 bundles freeze the provider and include it in the hash. Use `collect --bundle-schema 2` only for explicit legacy compatibility. The development script `npm run collect` also produces legacy bundles. Worker collection requires its access token. A changed provider returns `provider_mismatch` before key lookup or reservation. New legacy schema 1 requests are OpenAI-only. Previously submitted IDs retain metadata access with their original bundle.
+
+To stage a Worker upgrade, first deploy schema-3-capable code. Set the Worker binding `REBUT_PROFILE_PIN_ADMISSION=true` to advertise pins and permit new schema 3 admissions. Local mode enables this automatically. `rebut profile list --with-pin` requests pins using `x-rebut-profile-pin: 1`; older listings keep their existing shape. A missing pin fails collection without silently downgrading. Once schema 3 has been admitted, retain a schema-3-capable backend for recovery and resume, even if new admissions are disabled. During compatibility migration, new legacy requests are allowed and record `profile_pin: null`. Set `REBUT_REQUIRE_PROFILE_PIN=true` on the Worker or `rebut set require-profile-pin true` locally to reject new unpinned requests after checking existing IDs.
 
 Local collection may initialize the profile store. Schema 1 hashes omit provider and retain their original ordering.

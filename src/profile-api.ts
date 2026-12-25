@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { ProfileSchema, type Config } from "./config.js";
 import { ProfileRegistry, type ProfileRecord } from "./profiles.js";
-import { GEMINI_PROFILE_HEADER } from "./contracts.js";
+import {
+  GEMINI_PROFILE_HEADER,
+  PROFILE_PIN_HEADER,
+  type ProfilePin,
+} from "./contracts.js";
 import { geminiProfilePolicy } from "./gemini.js";
+import { makeProfilePin, PROFILE_DIGEST_VERSION } from "./profile-pin.js";
 import { sha256 } from "./service.js";
 import {
   PROFILE_ID,
@@ -20,14 +25,26 @@ function visible(entry: ProfileRecord, supportsGemini: boolean): boolean {
   return supportsGemini || entry.profile?.provider !== "gemini";
 }
 
-function serializePage(
+type ReadRecord = ProfileRecord & { profile_pin?: ProfilePin };
+
+async function withProfilePin(entry: ProfileRecord): Promise<ReadRecord> {
+  return entry.enabled && entry.profile
+    ? {
+        ...entry,
+        profile_pin: await makeProfilePin(entry.id, entry.revision, entry.profile),
+      }
+    : entry;
+}
+
+async function serializePage(
   candidates: ProfileRecord[],
   hasMore: boolean,
   generation: string,
   supportsGemini: boolean,
-): string {
+  supportsPins: boolean,
+): Promise<string> {
   const encoder = new TextEncoder();
-  const profiles: ProfileRecord[] = [];
+  const profiles: ReadRecord[] = [];
   // Reserve room for even the longest cursor, which can include hidden rows.
   let bytes = encoder.encode(
     JSON.stringify({
@@ -39,14 +56,15 @@ function serializePage(
   let last: string | null = null;
   for (const entry of candidates) {
     if (visible(entry, supportsGemini)) {
-      const recordBytes = encoder.encode(JSON.stringify(entry)).byteLength;
+      const record = supportsPins ? await withProfilePin(entry) : entry;
+      const recordBytes = encoder.encode(JSON.stringify(record)).byteLength;
       const added = recordBytes + (profiles.length > 0 ? 1 : 0);
       if (bytes + added > PROFILE_PAGE_BYTES) {
         if (profiles.length === 0) throw Error();
         hasMore = true;
         break;
       }
-      profiles.push(entry);
+      profiles.push(record);
       bytes += added;
     }
     last = entry.id;
@@ -64,10 +82,13 @@ export async function profileApi(
   db: D1Database,
   isAdmin: boolean,
   canRead: boolean,
+  pinAdmissionEnabled = true,
 ): Promise<Response> {
   const url = new URL(request.url),
     registry = new ProfileRegistry(db, config.profiles);
   const supportsGemini = request.headers.get(GEMINI_PROFILE_HEADER) === "1";
+  const supportsPins =
+    pinAdmissionEnabled && request.headers.get(PROFILE_PIN_HEADER) === "1";
   const reply = (body: object, status = 200) =>
     Response.json(body, { status, headers: noStore });
   if (url.pathname === "/profiles" || url.pathname === PROFILE_PAGE_PATH) {
@@ -102,18 +123,26 @@ export async function profileApi(
             supportsGemini,
             profileReadPolicyVersion,
             geminiProfilePolicy,
+            // Preserve existing generation values for clients that omit the header.
+            ...(supportsPins ? ["profile_pin_v1", PROFILE_DIGEST_VERSION] : []),
           ]),
         );
         return new Response(
-          serializePage(candidates, hasMore, version, supportsGemini),
+          await serializePage(
+            candidates, hasMore, version, supportsGemini, supportsPins,
+          ),
           {
             headers: { ...noStore, "Content-Type": "application/json" },
           },
         );
       }
-      const profiles = await registry.list();
+      const profiles = (await registry.list()).filter((entry) =>
+        visible(entry, supportsGemini),
+      );
       return reply({
-        profiles: profiles.filter((entry) => visible(entry, supportsGemini)),
+        profiles: supportsPins
+          ? await Promise.all(profiles.map(withProfilePin))
+          : profiles,
       });
     } catch {
       return reply({ status: "profile_storage_unavailable" }, 503);

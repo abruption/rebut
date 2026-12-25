@@ -35,6 +35,7 @@ export const SettingsSchema = z
     vaultwardenGeminiApiKeyItem: SecretItem,
     apiKeyEnv: z.enum(["REBUT_OPENAI_API_KEY", "OPENAI_API_KEY"]).optional(),
     localLimits: LimitsSchema.optional(),
+    requireProfilePin: z.boolean().optional(),
     vaultwardenApiKeyItem: SecretItem,
     defaultModel: z
       .string()

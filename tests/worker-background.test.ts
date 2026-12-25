@@ -5,6 +5,7 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { makeProfilePin } from "../src/profile-pin.js";
 import { inputHash } from "../src/contracts.js";
 import { Ledger } from "../src/ledger.js";
 import { handleReviewResume } from "../src/service.js";
@@ -43,7 +44,7 @@ type Mode =
   | "create_error"
   | "unrecognized"
   | "delete_missing";
-async function harness(enabled = true) {
+async function harness(enabled = true, pinAdmission = false) {
   const directory = await mkdtemp(join(tmpdir(), "codex-background-test-"));
   await chmod(directory, 0o700);
   let mode: Mode = "pending";
@@ -67,6 +68,7 @@ async function harness(enabled = true) {
             GEMINI_API_KEY: "fake-gemini",
             OPENAI_API_KEY: "fake-openai",
             REBUT_CARBON_BACKGROUND: enabled ? "true" : "false",
+            REBUT_PROFILE_PIN_ADMISSION: pinAdmission ? "true" : "false",
           },
           outboundService: async (req) => {
             const method = req.method;
@@ -218,6 +220,9 @@ async function harness(enabled = true) {
     database: () => worker.getD1Database("DB"),
     setMode(value: Mode) {
       mode = value;
+    },
+    setPinAdmission(value: boolean) {
+      pinAdmission = value;
     },
     async coldRestart() {
       await worker.dispose();
@@ -608,3 +613,29 @@ it("requires individual background consent for group siblings", async () => {
     await h.close();
   }
 }, 30000);
+
+it("recovers an admitted pinned background review after new admission is disabled", async () => {
+  const h = await harness(true, true);
+  try {
+    const request = {
+      ...await input("pinned-background"),
+      schema_version: 3 as const,
+      profile_pin: await makeProfilePin("carbon-one", 0, { ...carbon, provider: "gemini" }),
+    };
+    request.input_sha256 = await inputHash(request);
+    expect(await h.tool("review", request)).toMatchObject({
+      status: "reserved", profile_pin: request.profile_pin,
+    });
+    h.setPinAdmission(false);
+    await h.coldRestart();
+    expect(await h.tool("review", { ...request, request_id: "pinned-new" })).toMatchObject({ status: "profile_pin_unavailable" });
+    expect(await h.tool("review_status", { request_id: "pinned-new" })).toMatchObject({ status: "not_found" });
+    expect(await h.tool("review", request)).toMatchObject({ status: "reserved", profile_pin: request.profile_pin });
+    h.setMode("complete");
+    expect(await h.tool("review_resume", request)).toMatchObject({ status: "completed", profile_pin: request.profile_pin, review: output });
+    expect(await h.tool("review_status", { request_id: request.request_id })).toMatchObject({ status: "completed", profile_pin: request.profile_pin });
+    expect(methodCount(h.calls, "POST")).toBe(1);
+  } finally {
+    await h.close();
+  }
+}, 20000);

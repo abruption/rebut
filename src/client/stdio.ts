@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { registerReviewPair } from "./review-pair.js";
+import { expandReviewMany, ReviewManySchema } from "../review-many.js";
 import {
   connectRemote,
   REMOTE_FAILURE_MESSAGE,
@@ -13,6 +14,39 @@ import {
 
 const REVIEW_GUIDANCE =
   "Use only when the user explicitly opts in to a review using the frozen profile provider. Keep the original request_id and backend after uncertainty and query review_status before another paid invocation. Do not automatically change reviewers, providers, or keys. Project default real API tests: luna-test (gpt-6-luna).";
+
+function schemaObject(value: unknown): JsonSchemaType | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonSchemaType)
+    : undefined;
+}
+
+function supportsProfilePinnedGroup(
+  schema: JsonSchemaType | undefined,
+): boolean {
+  const first = schemaObject(schema?.properties?.first);
+  const version = schemaObject(first?.properties?.schema_version);
+  const others = schemaObject(schema?.properties?.others);
+  const reviewer = schemaObject(others?.items);
+  const pinSchema = (value: unknown) => {
+    const pin = schemaObject(value);
+    return ["revision", "digest_version", "digest"].every(
+      (field) =>
+        pin?.properties?.[field] &&
+        Array.isArray(pin.required) &&
+        pin.required.includes(field),
+    );
+  };
+  return !!(
+    (version?.const === 3 ||
+      (Array.isArray(version?.enum) && version.enum.includes(3)) ||
+      (Array.isArray(version?.anyOf) &&
+        version.anyOf.some((choice) => schemaObject(choice)?.const === 3))) &&
+    pinSchema(first?.properties?.profile_pin) &&
+    pinSchema(reviewer?.properties?.profile_pin) &&
+    schemaObject(reviewer?.properties?.input_sha256)?.type === "string"
+  );
+}
 
 /** Runs until stdin closes or the process receives SIGINT/SIGTERM. */
 export async function serveStdio(options: RemoteOptions): Promise<void> {
@@ -41,6 +75,9 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
   process.once("SIGTERM", onSignal);
   try {
     const { tools } = await remote.listTools();
+    const supportsPinnedGroup = supportsProfilePinnedGroup(
+      schemaObject(tools.find((tool) => tool.name === "review_many")?.inputSchema),
+    );
     for (const tool of tools) {
       if (!["review", "review_status", "review_many", "review_resume", "review_ack", "review_verify"].includes(tool.name)) continue;
       server.registerTool(
@@ -66,6 +103,23 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
           _meta: tool._meta,
         },
         async (args, extra) => {
+          if (
+            tool.name === "review_many" &&
+            (args.first as Record<string, unknown> | undefined)?.schema_version === 3
+          ) {
+            const parsed = ReviewManySchema.safeParse(args);
+            const expanded = parsed.success
+              ? await expandReviewMany(parsed.data)
+              : { status: "invalid_review_group" };
+            const status = expanded.status !== "valid"
+              ? expanded.status
+              : supportsPinnedGroup ? undefined : "profile_pin_unsupported";
+            if (status)
+              return {
+                isError: true,
+                content: [{ type: "text", text: JSON.stringify({ status }) }],
+              };
+          }
           try {
             return await remote.callTool(
               { name: tool.name, arguments: args },
@@ -94,8 +148,15 @@ export async function serveStdio(options: RemoteOptions): Promise<void> {
     ) {
       throw new Error(REMOTE_FAILURE_MESSAGE);
     }
-    registerReviewPair(server, (input, signal) =>
-      remote.callTool({ name: "review", arguments: input }, { signal }),
+    registerReviewPair(
+      server,
+      (input, signal) =>
+        remote.callTool({ name: "review", arguments: input }, { signal }),
+      undefined,
+      supportsPinnedGroup
+        ? (input, signal) =>
+            remote.callTool({ name: "review_many", arguments: input }, { signal })
+        : undefined,
     );
     await server.connect(new StdioServerTransport());
     await finished;
