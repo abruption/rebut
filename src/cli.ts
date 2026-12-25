@@ -48,7 +48,14 @@ import {
   ProtectedSourceError,
   UnsupportedProjectRootError,
 } from "./client/collector.js";
-import { ReviewInputSchema, ReviewResultFormatSchema, type ReviewInput } from "./contracts.js";
+import {
+  inputHash,
+  ReviewInputSchema,
+  ReviewResultFormatSchema,
+  type ReviewInput,
+  type ProfilePin,
+} from "./contracts.js";
+import { PROFILE_DIGEST_VERSION } from "./profile-pin.js";
 import { hasCompletedReview, toolPayload } from "./client/tool-result.js";
 import {
   profileCommand,
@@ -57,6 +64,9 @@ import {
   resolveProfile,
   safeProfileError,
   price,
+  pinProfileRecords,
+  MISSING_PINS,
+  type ProfileRecord,
 } from "./client/profiles.js";
 import {
   openLocalRuntime,
@@ -72,6 +82,7 @@ rebut set provider openai|anthropic|gemini
 rebut set mode local|worker
 rebut set api-key-env REBUT_OPENAI_API_KEY|OPENAI_API_KEY|REBUT_ANTHROPIC_API_KEY|REBUT_GEMINI_API_KEY
 rebut set max-concurrent N      Local capacity, 1–10; uncertain reservations remain held
+rebut set require-profile-pin true|false  Require pinned bundles for new local requests
 rebut set api-key [--stdin]      Hidden selected-provider API key input
 rebut set endpoint URL          Select optional Worker mode
 rebut set secret-store keychain|vaultwarden|env
@@ -88,7 +99,7 @@ rebut set reasoning EFFORT
 rebut set profile PROFILE_ID [--client codex|claude]
 rebut set profile --client codex|claude --clear
 rebut set admin-token [--stdin]
-rebut profile list
+rebut profile list [--with-pin]
 rebut profile set ID [--provider openai|anthropic|gemini] --model MODEL --reasoning EFFORT --max-output-tokens N --input-usd-per-million USD --output-usd-per-million USD --price-version VERSION [--if-revision N]
 rebut profile remove ID [--if-revision N]
 rebut preset list
@@ -104,7 +115,7 @@ rebut doctor [--connect] [--provider] [--client codex|claude]         Check sele
 rebut status --pending           Reserved/unknown metadata for the selected backend
 rebut status REQUEST_ID          Free metadata query
 rebut review [--strict-exit]     Explicit paid review from JSON on stdin; strict mode requires a completed review body for exit 0
-rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID | --preset NAME] [--gemini-background PROFILE_ID] [--client codex|claude] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
+rebut collect --root PATH --request-id ID --requirements TEXT [--profile ID | --preset NAME] [--gemini-background PROFILE_ID] [--client codex|claude] [--bundle-schema 2|3] [--output-schema 1|2] [--criterion-id ID ...] -- FILE...
 rebut help [COMMAND [SUBCOMMAND]]
 rebut --version
 
@@ -515,6 +526,13 @@ export async function runCli(args: string[]): Promise<void> {
         ...(await localConfig(settings)).limits,
         maxConcurrent: Number(value),
       };
+    } else if (key === "require-profile-pin") {
+      if (mode !== "local")
+        throw new CliError("Set require-profile-pin in local mode; Worker policy is managed separately.");
+      if (value !== "true" && value !== "false")
+        throw new CliError("Expected require-profile-pin true or false.");
+      if (value === "true") settings.requireProfilePin = true;
+      else delete settings.requireProfilePin;
     } else if (
       ["daily-budget", "monthly-budget", "request-budget"].includes(key!)
     ) {
@@ -640,6 +658,7 @@ export async function runCli(args: string[]): Promise<void> {
         preset: { type: "string" },
         "gemini-background": { type: "string" },
         client: { type: "string" },
+        "bundle-schema": { type: "string" },
         "output-schema": { type: "string" },
         "criterion-id": { type: "string", multiple: true },
       },
@@ -655,6 +674,10 @@ export async function runCli(args: string[]): Promise<void> {
         "Collect requires root, request-id, requirements and explicit source files.",
       );
     const outputVersion = p.values["output-schema"];
+    const bundleVersion = p.values["bundle-schema"] ?? "3";
+    if (bundleVersion !== "2" && bundleVersion !== "3")
+      throw new CliError("Use --bundle-schema 2 or 3.");
+    const pinned = bundleVersion === "3";
     const criterionIds = p.values["criterion-id"];
     const backgroundProfile = p.values["gemini-background"];
     if (backgroundProfile !== undefined && mode !== "worker")
@@ -676,19 +699,42 @@ export async function runCli(args: string[]): Promise<void> {
         : undefined;
     if (resultFormat && !resultFormat.success)
       throw new CliError("Use 1 to 12 --criterion-id ID options for output schema 2 (IDs of up to 40 characters).");
-    // Resolve the current profile metadata while collecting, then freeze its supplier.
+    // Resolve the profile while collecting and bind the metadata to this request.
     const client = selectedClient(p.values.client);
     const requestId = p.values["request-id"] as string;
-    const collectInput = (id: string, chosen: { id: string; provider: ReturnType<typeof profileProvider> }) =>
+    const requirePin = (record: ProfileRecord): ProfilePin | undefined => {
+      if (!pinned) return undefined;
+      const pin = record.profile_pin;
+      if (!pin || pin.digest_version !== PROFILE_DIGEST_VERSION ||
+          pin.revision !== record.revision)
+        throw new CliError(MISSING_PINS);
+      return pin;
+    };
+    const selectionSummary = (records: ProfileRecord[]) => {
+      if (!pinned) {
+        process.stderr.write("Schema 2 does not pin profile configuration. Confirm the current profile before submission.\n");
+        return;
+      }
+      for (const record of records) {
+        process.stderr.write(`Collected profile: ${JSON.stringify({
+          id: record.id,
+          profile_pin: record.profile_pin,
+          ...record.profile,
+          provider: profileProvider(record.profile!),
+        })}\n`);
+      }
+    };
+    const collectInput = (id: string, chosen: ProfileRecord) =>
       collect(
         p.values.root as string,
         p.positionals,
         p.values.requirements as string,
         id,
         chosen.id,
-        chosen.provider,
+        profileProvider(chosen.profile!),
         resultFormat?.data,
         chosen.id === backgroundProfile,
+        requirePin(chosen),
       );
     const presetName = p.values.preset;
     if (presetName !== undefined) {
@@ -701,25 +747,34 @@ export async function runCli(args: string[]): Promise<void> {
         throw new CliError("Use a valid request ID of up to 78 characters with --preset.");
       const preset = await readReviewPreset(presetName as string);
       if (!preset) throw new CliError("Review preset does not exist.");
-      const records = await readProfiles();
+      const records = await readProfiles(pinned);
       const [first, ...others] = preset.profiles.map((profile) => {
         const id = resolveProfile(records, { profile });
         const selected = records.find((record) => record.id === id)!;
-        return { profile: id, provider: profileProvider(selected.profile!) };
+        requirePin(selected);
+        return selected;
       });
       if (backgroundProfile !== undefined &&
           !records.some((record) => record.id === backgroundProfile &&
             preset.profiles.includes(record.id) && record.profile?.provider === "gemini" &&
             record.profile.model === "gemini-4-carbon"))
         throw new CliError("Select an included Gemini 4 Carbon profile for --gemini-background.");
-      output({
-        first: await collectInput(requestId, { id: first!.profile, provider: first!.provider }),
-        others: others.map((reviewer, index) => ({
-          ...reviewer,
+      const collected = await collectInput(requestId, first!);
+      const { gemini_background: _consent, profile_pin: _pin, ...common } = collected;
+      const descriptors = await Promise.all(others.map(async (reviewer, index) => {
+        const descriptor = {
+          profile: reviewer.id,
+          provider: profileProvider(reviewer.profile!),
           request_id: requestId + "." + (index + 2),
-          ...(reviewer.profile === backgroundProfile ? { gemini_background: true } : {}),
-        })),
-      });
+          ...(reviewer.id === backgroundProfile ? { gemini_background: true as const } : {}),
+          ...(pinned ? { profile_pin: requirePin(reviewer)! } : {}),
+        };
+        return pinned
+          ? { ...descriptor, input_sha256: await inputHash({ ...common, ...descriptor }) }
+          : descriptor;
+      }));
+      output({ first: collected, others: descriptors });
+      selectionSummary([first!, ...others]);
       return;
     }
     if (
@@ -734,29 +789,34 @@ export async function runCli(args: string[]): Promise<void> {
     const chosen = await preferred(
       p.values.profile as string | undefined,
       client,
+      pinned,
     );
     if (backgroundProfile !== undefined && (chosen.id !== backgroundProfile ||
         chosen.provider !== "gemini" || chosen.model !== "gemini-4-carbon"))
       throw new CliError("Select the same Gemini 4 Carbon profile for --gemini-background.");
-    output(await collectInput(requestId, chosen));
+    output(await collectInput(requestId, chosen.record));
+    selectionSummary([chosen.record]);
     return;
   }
-  async function readProfiles() {
+  async function readProfiles(requestPins = false) {
     if (mode === "worker" && !settings.endpoint)
       throw new CliError(
         "Set the Worker endpoint before selecting server models.",
       );
     return mode === "local"
-      ? withLocal((runtime) => runtime.profiles.list())
+      ? withLocal(async (runtime) => {
+          const records = await runtime.profiles.list();
+          return requestPins ? pinProfileRecords(records) : records;
+        })
       : listProfiles({
           endpoint: settings.endpoint!,
           loadToken: (signal?: AbortSignal) => loadToken(settings, "review", undefined, signal),
-        });
+        }, requestPins);
   }
-  async function preferred(explicitProfile?: string, client?: McpClient) {
+  async function preferred(explicitProfile?: string, client?: McpClient, requestPins = false) {
     const selectedProfile =
       explicitProfile ?? (client && settings.clientProfiles?.[client]);
-    const records = await readProfiles();
+    const records = await readProfiles(requestPins);
     const model =
       settings.defaultModel ??
       records.find(
@@ -784,6 +844,7 @@ export async function runCli(args: string[]): Promise<void> {
       model: selected.profile!.model,
       reasoning: selected.profile!.reasoning,
       revision: selected.revision,
+      record: selected,
     };
   }
   if (command === "budget") {

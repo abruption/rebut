@@ -840,9 +840,10 @@ it("plain doctor does not initialize SQLite and collection binds an explicit pro
     ]);
     expect(collected.status, collected.stderr).toBe(0);
     expect(JSON.parse(collected.stdout)).toMatchObject({
-      schema_version: 2,
+      schema_version: 3,
       provider: "anthropic",
       profile: "claude-medium",
+      profile_pin: { revision: 0, digest_version: 1, digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
     });
     expect(cli(dir, ["set", "provider", "anthropic"]).status).toBe(0);
     expect(cli(dir, ["set", "model", "missing-default-model"]).status).toBe(0);
@@ -874,9 +875,10 @@ it("plain doctor does not initialize SQLite and collection binds an explicit pro
     ]);
     expect(explicit.status, explicit.stderr).toBe(0);
     expect(JSON.parse(explicit.stdout)).toMatchObject({
-      schema_version: 2,
+      schema_version: 3,
       provider: "openai",
       profile: "astra-medium",
+      profile_pin: { revision: 0, digest_version: 1, digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
     });
   }), 30_000);
 
@@ -1362,10 +1364,25 @@ it("saves review presets separately and pins every selected provider on collecti
     const bundle = JSON.parse(collected.stdout);
     expect(bundle.first).toMatchObject({ request_id: "synthetic-preset", profile: "astra-medium", provider: "openai" });
     expect(bundle.first.input_sha256).toBe(await inputHash(bundle.first));
-    expect(bundle.others).toEqual([
+    expect(bundle.others).toMatchObject([
       { request_id: "synthetic-preset.2", profile: "claude-medium", provider: "anthropic" },
       { request_id: "synthetic-preset.3", profile: "luna-test", provider: "openai" },
     ]);
+
+    expect(bundle.first.schema_version).toBe(3);
+    for (const descriptor of bundle.others) {
+      expect(descriptor.profile_pin).toMatchObject({ revision: 0, digest_version: 1 });
+      expect(descriptor.profile_pin.digest).not.toBe(bundle.first.profile_pin.digest);
+      expect(descriptor.input_sha256).toBe(await inputHash({ ...bundle.first, ...descriptor }));
+    }
+    const legacy = collectPreset("legacy-preset", ["--bundle-schema", "2"]);
+    expect(legacy.status, legacy.stderr).toBe(0);
+    const legacyBundle = JSON.parse(legacy.stdout);
+    expect(legacyBundle.first.schema_version).toBe(2);
+    expect(legacyBundle.first).not.toHaveProperty("profile_pin");
+    expect(legacyBundle.others[0]).toEqual({
+      request_id: "legacy-preset.2", profile: "claude-medium", provider: "anthropic",
+    });
 
     expect(collectPreset("x".repeat(79), []).stderr).toContain("up to 78");
     expect(collectPreset("synthetic", ["--profile", "astra-medium"]).stderr).toContain("Choose --profile or --preset.");

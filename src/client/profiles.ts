@@ -1,9 +1,17 @@
 import { z } from "zod";
 import { ProfilePreflightSchema, ProfileSchema, StoredProfileSchema } from "../config.js";
 import {
-  defaultReviewProfile, GEMINI_PROFILE_HEADER, profileProvider, ProviderSchema,
-  type Provider, type Profile,
+  defaultReviewProfile,
+  GEMINI_PROFILE_HEADER,
+  PROFILE_PIN_HEADER,
+  ProfilePinSchema,
+  profileProvider,
+  ProviderSchema,
+  type Provider,
+  type Profile,
+  type ProfilePin,
 } from "../contracts.js";
+import { makeProfilePin } from "../profile-pin.js";
 import {
   PROFILE_ID,
   PROFILE_PAGE_BYTES,
@@ -17,6 +25,7 @@ export interface ProfileRecord {
   revision: number;
   enabled: boolean;
   profile?: Profile;
+  profile_pin?: ProfilePin;
 }
 
 const Id = z.string().regex(PROFILE_ID);
@@ -28,27 +37,18 @@ const RecordSchema = z
     profile: StoredProfileSchema.optional(),
   })
   .refine((record) => !record.enabled || record.profile !== undefined);
-const ListSchema = z
-  .strictObject({ profiles: z.array(RecordSchema) })
-  .refine(
-    ({ profiles }) =>
-      new Set(profiles.map((record) => record.id)).size === profiles.length,
-  );
-const PageSchema = z.strictObject({
-  profiles: z
-    .array(
-      RecordSchema.refine(
-        (record) => record.profile !== undefined || record.revision > 0,
-      ),
-    )
-    .max(PROFILE_PAGE_LIMIT),
-  generation: z.string().regex(/^[a-f0-9]{64}$/),
-  next_cursor: Id.nullable(),
-});
+const PinnedRecordSchema = RecordSchema.safeExtend({
+  profile_pin: ProfilePinSchema.optional(),
+}).refine((record) =>
+  !record.profile_pin ||
+  (record.enabled && record.profile_pin.revision === record.revision),
+);
 const FAILURE = "Profile request failed; no automatic retry was made.";
 const INVALID_LIST = "Invalid profile service response.";
 const LIST_CHANGED =
   "Profiles changed while reading the list. Run the command again.";
+export const MISSING_PINS =
+  "Profile pin support is required. Update the Worker, enable REBUT_PROFILE_PIN_ADMISSION, and run the command again.";
 const SAFE_ERRORS = new Set([
   FAILURE,
   "Budget request failed; no automatic retry was made.",
@@ -60,6 +60,7 @@ const SAFE_ERRORS = new Set([
   "Profile service unavailable; check migration and service status.",
   INVALID_LIST,
   LIST_CHANGED,
+  MISSING_PINS,
   "Requested profile is unavailable or disabled.",
   "Model and reasoning must match exactly one enabled profile; select an explicit profile.",
   "Default astra-medium profile is unavailable; select a profile.",
@@ -90,6 +91,7 @@ type RequestOptions = {
   method?: string;
   body?: object;
   allowMissingRoute?: boolean;
+  requestPins?: boolean;
 };
 type Send = (path: string, settings?: RequestOptions) => Promise<unknown>;
 
@@ -130,13 +132,17 @@ async function withRequest<T>(
       (async () => {
         const token = await options.loadToken(controller.signal);
         const result = await run(
-          async (path, { method = "GET", body, allowMissingRoute } = {}) => {
+          async (
+            path,
+            { method = "GET", body, allowMissingRoute, requestPins } = {},
+          ) => {
             checkDeadline();
             const response = await fetch(new URL(path, endpoint.origin), {
               method,
               headers: {
                 Authorization: `Bearer ${token}`,
                 ...(!isBudget ? { [GEMINI_PROFILE_HEADER]: "1" } : {}),
+                ...(requestPins ? { [PROFILE_PIN_HEADER]: "1" } : {}),
                 ...(body ? { "Content-Type": "application/json" } : {}),
               },
               body: body ? JSON.stringify(body) : undefined,
@@ -239,7 +245,23 @@ export function workerBudget(options: RemoteOptions, day?: number) {
 
 export async function listProfiles(
   options: RemoteOptions,
+  requestPins = false,
 ): Promise<ProfileRecord[]> {
+  const recordSchema = requestPins ? PinnedRecordSchema : RecordSchema;
+  const ListSchema = z
+    .strictObject({ profiles: z.array(recordSchema) })
+    .refine(({ profiles }) =>
+      new Set(profiles.map((record) => record.id)).size === profiles.length,
+    );
+  const PageSchema = z.strictObject({
+    profiles: z
+      .array(recordSchema.refine(
+        (record) => record.profile !== undefined || record.revision > 0,
+      ))
+      .max(PROFILE_PAGE_LIMIT),
+    generation: z.string().regex(/^[a-f0-9]{64}$/),
+    next_cursor: Id.nullable(),
+  });
   return withRequest(options, false, async (send) => {
     const profiles: ProfileRecord[] = [];
     let generation: string | undefined;
@@ -249,9 +271,12 @@ export async function listProfiles(
       if (cursor) params.set("after", cursor);
       const payload = await send(`${PROFILE_PAGE_PATH}?${params}`, {
         allowMissingRoute: pageIndex === 0,
+        requestPins,
       });
       if (payload === ROUTE_NOT_FOUND) {
-        const legacy = ListSchema.safeParse(await send("/profiles"));
+        const legacy = ListSchema.safeParse(
+          await send("/profiles", { requestPins }),
+        );
         if (!legacy.success) throw new Error(INVALID_LIST);
         return legacy.data.profiles;
       }
@@ -275,6 +300,17 @@ export async function listProfiles(
     }
     throw new Error(FAILURE);
   });
+}
+
+export function pinProfileRecords(records: ProfileRecord[]): Promise<ProfileRecord[]> {
+  return Promise.all(records.map(async (entry) =>
+    entry.enabled && entry.profile
+      ? {
+          ...entry,
+          profile_pin: await makeProfilePin(entry.id, entry.revision, entry.profile),
+        }
+      : entry,
+  ));
 }
 
 export function resolveProfile(
@@ -356,16 +392,23 @@ export async function profileCommand(
   deps: ProfileCommandDependencies,
 ): Promise<object> {
   const [command, id, ...rest] = args;
-  if (command === "list" && args.length === 1)
-    return {
-      profiles:
-        "registry" in deps
-          ? await deps.registry.list()
-          : await listProfiles({
-              endpoint: deps.endpoint,
-              loadToken: deps.loadReviewToken,
-            }),
-    };
+  if (command === "list" && (
+    args.length === 1 || (id === "--with-pin" && rest.length === 0)
+  )) {
+    const requestPins = id === "--with-pin";
+    let profiles: ProfileRecord[] =
+      "registry" in deps
+        ? await deps.registry.list()
+        : await listProfiles({
+            endpoint: deps.endpoint,
+            loadToken: deps.loadReviewToken,
+          }, requestPins);
+    if (requestPins && "registry" in deps)
+      profiles = await pinProfileRecords(profiles);
+    if (requestPins && profiles.some((entry) => entry.enabled && !entry.profile_pin))
+      throw new Error(MISSING_PINS);
+    return { profiles };
+  }
   if ((command !== "set" && command !== "remove") || !Id.safeParse(id).success)
     throw new Error("Expected profiles list, set ID, or remove ID.");
   const allowed = new Set(

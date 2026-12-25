@@ -13,6 +13,7 @@ import {
 import { parseConfig, StoredProfileSchema } from "./config.js";
 import { Ledger, type LedgerRow, type Reservation } from "./ledger.js";
 import { ProfileRegistry } from "./profiles.js";
+import { makeProfilePin, PROFILE_DIGEST_VERSION } from "./profile-pin.js";
 import {
   buildCarbonBackgroundReviewBody,
   buildReviewBody,
@@ -37,6 +38,8 @@ export interface ReviewEnvironment {
   DB: D1Database;
   REBUT_CONFIG: string;
   REBUT_BUDGET_LIMITS?: string;
+  REBUT_PROFILE_PIN_ADMISSION?: string;
+  REBUT_REQUIRE_PROFILE_PIN?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   GEMINI_API_KEY?: string;
@@ -100,10 +103,23 @@ async function reviewFingerprint(input: ReviewInput, verificationHash?: string) 
     JSON.stringify({
       input_sha256: input.input_sha256,
       profile: input.profile,
-      ...(input.schema_version === 2 ? { provider: input.provider } : {}),
+      ...(input.schema_version !== 1 ? { provider: input.provider } : {}),
       ...(verificationHash ? { operation: "review_verify", prior_context_sha256: verificationHash } : {}),
     }),
   );
+}
+
+function admissionPolicy(input: ReviewInput, env: ReviewEnvironment) {
+  if (input.schema_version === 3 && env.REBUT_PROFILE_PIN_ADMISSION !== "true")
+    return {
+      status: "profile_pin_unavailable" as const,
+      message: "Enable schema 3 admission on this backend. Keep the original request ID.",
+    };
+  if (input.schema_version !== 3 && env.REBUT_REQUIRE_PROFILE_PIN === "true")
+    return {
+      status: "profile_pin_required" as const,
+      message: "Query the original request ID before collecting a pinned bundle.",
+    };
 }
 
 async function prepareReview(
@@ -122,6 +138,28 @@ async function prepareReview(
       expected_provider: inputProvider(input),
       profile_provider: provider,
     };
+  if (input.profile_pin) {
+    if (input.profile_pin.digest_version !== PROFILE_DIGEST_VERSION)
+      return {
+        status: "profile_pin_unsupported" as const,
+        supported_digest_version: PROFILE_DIGEST_VERSION,
+        message: "Query the original request ID and check profile pin support before collecting again.",
+      };
+    const current = await makeProfilePin(input.profile, selected.revision, profile);
+    if (
+      input.profile_pin.revision !== current.revision ||
+      input.profile_pin.digest !== current.digest
+    )
+      return {
+        status: "profile_mismatch" as const,
+        profile: input.profile,
+        expected_pin: input.profile_pin,
+        current_pin: current,
+        digest_equal: input.profile_pin.digest === current.digest,
+        current_profile: profile,
+        message: "This attempt did not reserve budget. Query the original request ID before reviewing and confirming changed profile settings.",
+      };
+  }
   if (input.gemini_background && profile.model !== "gemini-4-carbon")
     return { status: "background_profile_unsupported" as const };
   const body = JSON.stringify(input.gemini_background
@@ -135,6 +173,7 @@ async function prepareReview(
     requested_model: profile.model,
     requested_reasoning: profile.reasoning,
     profile_revision: selected.revision,
+    profile_pin: input.profile_pin ?? null,
     price_version: profile.priceVersion,
   };
   const reservation: Reservation = {
@@ -235,6 +274,8 @@ async function handleSingleReview(
     return existing.fingerprint === fingerprint
       ? metadata(existing)
       : { status: "conflict" };
+  const rejected = admissionPolicy(input, env);
+  if (rejected) return rejected;
   if (input.gemini_background && !(await backgroundAdmitted(env, ledger)))
     return { status: "background_unavailable" };
   const prepared = await prepareReview(
@@ -243,7 +284,16 @@ async function handleSingleReview(
     new ProfileRegistry(env.DB, config.profiles),
     verification?.prior,
   );
-  if (prepared.status !== "prepared") return prepared;
+  if (prepared.status !== "prepared") {
+    // Another submission of this ID may have reserved while we resolved the
+    // profile. A preparation failure only applies to this invocation.
+    const concurrent = await ledger.get(principal, input.request_id);
+    return concurrent
+      ? concurrent.fingerprint === fingerprint
+        ? metadata(concurrent)
+        : { status: "conflict" }
+      : prepared;
+  }
   const apiKey = await loadProviderKey(prepared.review.provider, env, options);
   checkAbort(options);
   const reserved = await ledger.reserveAll(
@@ -286,6 +336,8 @@ export async function handleReviewMany(
     return existing.status === "existing"
       ? groupResult(inputs, existing.rows.map(metadata))
       : { status: existing.status };
+  const rejected = admissionPolicy(inputs[0]!, env);
+  if (rejected) return rejected;
   if (inputs.some(({ gemini_background }) => gemini_background) &&
       !(await backgroundAdmitted(env, ledger)))
     return { status: "background_unavailable" };
@@ -301,8 +353,14 @@ export async function handleReviewMany(
   const prepared: PreparedReview[] = [];
   for (const input of inputs) {
     const result = await prepareReview(input, group, registry);
-    if (result.status !== "prepared")
+    if (result.status !== "prepared") {
+      const concurrent = await ledger.findReservations(principal, members);
+      if (concurrent)
+        return concurrent.status === "existing"
+          ? groupResult(inputs, concurrent.rows.map(metadata))
+          : { status: concurrent.status };
       return { ...result, request_id: input.request_id };
+    }
     prepared.push(result.review);
   }
   // Check that every selected route is configured before creating any claim.
@@ -427,6 +485,7 @@ async function executeReview(
     ...(prior ? { verification_schema_version: 1 } : {}),
     requested_reasoning: profile.reasoning,
     profile_revision: revision,
+    profile_pin: input.profile_pin ?? null,
   };
   let ledgerStatus: "unconfirmed" | undefined;
   try {
@@ -566,6 +625,9 @@ export async function handleReviewResume(
     ...(input.result_format ? { output_schema_version: 2 } : {}),
     requested_reasoning: frozen.profile.reasoning,
     profile_revision: frozen.revision,
+    ...(input.profile_pin || Object.hasOwn(JSON.parse(row.metadata ?? "{}"), "profile_pin")
+      ? { profile_pin: input.profile_pin ?? null }
+      : {}),
     ...(digest === undefined ? {} : { result_sha256: digest }),
   };
   if (row.state === "unknown" && (outcome.status === "unknown" ||

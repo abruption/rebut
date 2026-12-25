@@ -164,9 +164,9 @@ rebut review --strict-exit < /protected/path/gemini-001.bundle.json
 
 ### 用两个配置进行独立审查
 
-用户明确选择两次付费审查时，可在 Codex 或 Claude Code 中使用 `review_pair`。`first` 传入收集好的完整 schema 2 审查包，`second` 传入不同的 `request_id`、第二个 `profile` 和对应的 `provider`。例如，使用 `astra-medium` / `openai` 收集 `first`，再将 `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}` 传给 `second`。请用 `rebut profile list` 确认配置。
+用户明确选择两次付费审查时，使用 `review_pair`。通过 `rebut preset set cross-check astra-medium claude-medium` 保存组合，再使用 `rebut collect --preset cross-check ...` 收集。将完整的 `first` 传入 `first`，将包含第二个成员自身 `profile_pin` 和 `input_sha256` 的 `others[0]` 传入 `second`。可通过 `rebut profile list --with-pin` 检查配置。
 
-两个请求使用相同材料，各自的输入哈希绑定对应供应商。每个请求分别受预算和并发限制，因此可能只接收一个。本地默认并发上限为 1。运行 `rebut set max-concurrent 2` 并重启 MCP 宿主，即可启用本地并行审查。本地并发上限低于 2 时，Rebut 会在发送前拒绝该调用。各结果包含请求 ID 和 `has_review`。只收到一份审查正文时为 `partial`，两份都缺失时为 `incomplete`。如果两个请求均已完成且正文无法重放，则返回 `completed_without_review`。连接中断后，请在同一后端用原来的两个 ID 查询 `review_status`，再判断是否需要新的付费调用。状态查询无法重放审查正文。
+模式 3 审查对同时为两个成员预留预算和并发容量，需要后端支持模式 3 组接收。明确使用模式 2 的审查对仍采用独立调用，可能只接收一个成员。 本地默认并发上限为 1。运行 `rebut set max-concurrent 2` 并重启 MCP 宿主，即可启用本地并行审查。接收新的审查对需要本地并发上限至少为 2。各结果包含请求 ID 和 `has_review`。只收到一份审查正文时为 `partial`，两份都缺失时为 `incomplete`。如果两个请求均已完成且正文无法重放，则返回 `completed_without_review`。连接中断后，请在同一后端用原来的两个 ID 查询 `review_status`，再判断是否需要新的付费调用。状态查询无法重放审查正文。
 
 该工具由本地模式和 Worker 模式下的 Rebut 客户端提供。已有 Codex 注册时，运行 `rebut setup --client codex --replace` 并重启宿主。请重启 Claude Code 更新工具列表。
 

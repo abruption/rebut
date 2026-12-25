@@ -164,9 +164,9 @@ rebut review --strict-exit < /protected/path/gemini-001.bundle.json
 
 ### 2 つのプロファイルで独立レビューする
 
-ユーザーが 2 件の有料レビューを明示的に選んだ場合は、Codex または Claude Code で `review_pair` を使います。`first` には収集したスキーマ 2 のバンドル全体を、`second` には別の `request_id` と 2 つ目の `profile`、その `provider` を渡します。たとえば `first` を `astra-medium` / `openai` で収集し、`second` に `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}` を渡せます。プロファイルは `rebut profile list` で確認してください。
+ユーザーが 2 件の有料レビューを明示的に選んだ場合は `review_pair` を使います。`rebut preset set cross-check astra-medium claude-medium` で組み合わせを保存し、`rebut collect --preset cross-check ...` で収集します。収集した `first` 全体を `first` に、2 件目の `profile_pin` と `input_sha256` を含む `others[0]` を `second` に渡します。`rebut profile list --with-pin` で設定を確認できます。
 
-2 件は同じ資料を使い、入力ハッシュはそれぞれのプロバイダーに固定されます。予算と同時実行上限はリクエストごとに適用され、片方だけ受け付けられる場合があります。ローカルの既定の同時実行上限は 1 です。ローカルで並列レビューを使うには `rebut set max-concurrent 2` を実行して MCP ホストを再起動します。ローカルの上限が 2 未満なら送信前に拒否されます。各結果にリクエスト ID と `has_review` が含まれ、本文が 1 件なら `partial`、0 件なら `incomplete` です。両方がすでに完了し、本文を再取得できない場合は `completed_without_review` です。応答が失われたら、同じバックエンドで元の 2 つの ID を使って `review_status` を呼び出してから、追加の有料呼び出しを検討します。状態照会で本文は再取得できません。
+スキーマ 3 のペアは 2 件分の予算と同時実行枠を一括予約します。バックエンドはスキーマ 3 のグループ受付に対応している必要があります。明示的なスキーマ 2 のペアは個別呼び出しを維持し、片方だけ受け付けられる場合があります。 ローカルの既定の同時実行上限は 1 です。ローカルで並列レビューを使うには `rebut set max-concurrent 2` を実行して MCP ホストを再起動します。新規ペアの受付にはローカルの上限が 2 以上必要です。各結果にリクエスト ID と `has_review` が含まれ、本文が 1 件なら `partial`、0 件なら `incomplete` です。両方がすでに完了し、本文を再取得できない場合は `completed_without_review` です。応答が失われたら、同じバックエンドで元の 2 つの ID を使って `review_status` を呼び出してから、追加の有料呼び出しを検討します。状態照会で本文は再取得できません。
 
 このツールは Rebut クライアントのローカルモードと Worker モードで使えます。既存の Codex 登録は `rebut setup --client codex --replace` で更新してホストを再起動してください。Claude Code は再起動してツール一覧を更新します。
 

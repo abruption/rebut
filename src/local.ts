@@ -170,7 +170,12 @@ export async function openLocalRuntime(
     }
   }
   const db = adapter(database);
-  const env = { DB: db, REBUT_CONFIG: JSON.stringify(config) };
+  const env = {
+    DB: db,
+    REBUT_CONFIG: JSON.stringify(config),
+    REBUT_PROFILE_PIN_ADMISSION: "true",
+    ...(settings.requireProfilePin ? { REBUT_REQUIRE_PROFILE_PIN: "true" } : {}),
+  };
   const profiles = new ProfileRegistry(db, config.profiles);
   const ledger = new Ledger(db);
   function setFirstCustomBudgetCycle(day: number, now: Date) {
@@ -372,25 +377,26 @@ export async function localMcpServer(
       }
     },
   );
-  registerReviewPair(server, review, runtime.config.limits.maxConcurrent);
+  const reviewMany = async (input: z.infer<typeof ReviewManySchema>, signal: AbortSignal) => {
+    try {
+      return toolResult(await runtime.reviewMany(input, signal));
+    } catch (error) {
+      return {
+        isError: true,
+        ...toolResult({
+          status: error instanceof ProviderKeyUnavailable
+            ? "provider_key_unavailable"
+            : "request_failed",
+          message: "Check review_status for every original request ID before any further paid invocation.",
+        }),
+      };
+    }
+  };
+  registerReviewPair(server, review, runtime.config.limits.maxConcurrent, reviewMany);
   server.registerTool(
     "review_many",
     { description: REVIEW_MANY_GUIDANCE, inputSchema: ReviewManySchema },
-    async (input, extra) => {
-      try {
-        return toolResult(await runtime.reviewMany(input, extra.mcpReq.signal));
-      } catch (error) {
-        return {
-          isError: true,
-          ...toolResult({
-            status: error instanceof ProviderKeyUnavailable
-              ? "provider_key_unavailable"
-              : "request_failed",
-            message: "Check review_status for every original request ID before any further paid invocation.",
-          }),
-        };
-      }
-    },
+    (input, extra) => reviewMany(input, extra.mcpReq.signal),
   );
   return server;
 }

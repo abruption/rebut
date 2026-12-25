@@ -142,7 +142,9 @@ Worker에서 맞춤 시작일을 설정하기 전에 새 코드를 배포하고 
 | diff / 요구사항   | 100,000자 / 16,000자 |
 | 전송 봉투         | 160,000바이트        |
 
-SHA-256은 마스킹한 `{schema_version,provider,task_kind,requirements,files,diff}`를 JavaScript의 간결한 JSON 직렬화로 만든 UTF-8 바이트를 사용합니다. 파일 키 순서는 `{path,start_line,content}`입니다. 입력 스키마 1은 `provider`를 생략합니다. 확장 출력을 선택하면 마지막에 `result_format`을 추가하고 내부 키 순서 `{version,criterion_ids}`와 기준 ID 배열 순서를 유지합니다. 요청 ID와 프로필은 해시 대상에서 제외합니다. 입력 `schema_version`과 출력 `result_format.version`은 별개입니다. [전체 스키마](../../../src/contracts.ts)를 참고하세요.
+입력 스키마 1·2에서 SHA-256은 마스킹한 `{schema_version,provider,task_kind,requirements,files,diff}`를 JavaScript의 간결한 JSON 직렬화로 만든 UTF-8 바이트를 사용합니다. 파일 키 순서는 `{path,start_line,content}`입니다. 입력 스키마 1은 `provider`를 생략합니다. 확장 출력을 선택하면 마지막에 `result_format`을 추가하고 내부 키 순서 `{version,criterion_ids}`와 기준 ID 배열 순서를 유지합니다. 요청 ID와 프로필은 해시 대상에서 제외합니다. 입력 `schema_version`과 출력 `result_format.version`은 별개입니다. [전체 스키마](../../../src/contracts.ts)를 참고하세요.
+
+스키마 3은 `provider` 뒤에 `profile`과 `profile_pin`(`revision,digest_version,digest` 순서)을 추가합니다. `gemini_background:true`를 선택하면 `task_kind` 앞에 포함합니다. 다이제스트 버전 1은 `domain:"rebut-profile-v1",id,provider,model,reasoning,maxOutputTokens,inputMicrousdPerMillion,outputMicrousdPerMillion,priceVersion` 순서로 직렬화한 UTF-8 JSON의 SHA-256입니다. 생략된 공급자는 `openai`, 추론은 `null`로 정규화합니다. 리비전은 다이제스트와 별개입니다.
 
 입력 스키마 2에서 기존 출력을 쓰는 예시입니다.
 
@@ -155,10 +157,10 @@ SHA-256은 마스킹한 `{schema_version,provider,task_kind,requirements,files,d
 | CLI와 백엔드 | 사용할 출력 |
 | --- | --- |
 | v0.5.0 CLI와 호환 로컬 런타임 또는 Worker | 기존 출력 |
-| 갱신한 CLI와 v0.5.0 Worker | 기본값 또는 `--output-schema 1` |
+| 갱신한 CLI와 v0.5.0 Worker (`--bundle-schema 2`) | 기본값 또는 `--output-schema 1` |
 | 갱신한 CLI와 확장 출력을 지원하는 로컬 런타임 또는 Worker | 기존 출력 또는 `--criterion-id ID`를 지정한 확장 출력 |
 
-수집할 때 프로필 ID와 공급자를 고정합니다. 실제 모델·추론 수준·요율은 백엔드가 첫 예약 직전에 현재 프로필에서 읽습니다. 이미 기록된 요청은 원래 ID의 저장된 메타데이터를 반환합니다.
+`rebut collect`의 기본 입력 스키마는 3입니다. 프로필 ID, 공급자, 리비전, 실행·요금 설정의 버전 지정 다이제스트를 고정합니다. 백엔드는 접수 전에 프로필을 한 번 해석하고 해당 스냅샷으로 실행·정산합니다. 리비전 또는 다이제스트가 다르면 키 조회·예약 전에 `profile_mismatch`를 반환합니다. 설정이 같아도 리비전이 바뀌면 불일치입니다. 동시 제출 가능성이 있다면 같은 백엔드와 원래 ID로 `review_status`를 확인하세요. 변경된 설정을 검토하고 승인을 받은 뒤 불확실성을 해결하고 다시 수집하세요. 이미 접수된 요청은 저장된 메타데이터를 반환합니다.
 
 셸 자동화에서 `rebut review --strict-exit`은 요청한 형식의 완료 본문이 있을 때만 종료 코드 0을 반환합니다. 이미 처리한 요청에서 `completed` 메타데이터만 받으면 0이 아닌 코드로 종료합니다. stdout의 JSON 형식은 그대로입니다. 불확실한 결과는 JSON의 상태와 원래 요청 ID로 확인하세요.
 
@@ -179,6 +181,8 @@ Claude 요청은 standard tier·global geo, 도구·캐싱 없는 Messages API�
 
 API 비용과 크레딧 적용은 [Claude Console 청구 안내](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage)에서 확인하세요. Claude Code 구독 사용량과 Rebut API 호출을 혼동하지 마세요.
 
-새 번들은 schema 2로 공급자를 고정하고 해시에 포함합니다. 수집 시 선택한 백엔드의 프로필 메타데이터를 조회하므로 Worker 모드에는 접속 토큰이 필요합니다. 제출 시 현재 프로필의 공급자가 다르면 `provider_mismatch`로 키 조회·예약 전에 거부합니다. 기존 schema 1의 새 요청은 OpenAI로만 허용하고, 이미 제출된 ID는 원래 번들로 메타데이터를 조회합니다. 공급자 변경을 확인한 뒤 새 번들을 수집하세요.
+스키마 2 번들은 공급자를 해시에 고정합니다. 명시적 레거시 호환에는 `collect --bundle-schema 2`를 사용하세요. 개발용 `npm run collect`도 레거시 번들을 만듭니다. Worker 모드 수집에는 접속 토큰이 필요합니다. 공급자가 바뀌면 키 조회·예약 전에 `provider_mismatch`를 반환합니다. 스키마 1의 신규 요청은 OpenAI 전용이며, 이미 제출된 ID는 원래 번들로 메타데이터를 조회합니다.
+
+Worker는 스키마 3 지원 코드를 먼저 배포하고 `REBUT_PROFILE_PIN_ADMISSION=true` 바인딩으로 핀 공개와 신규 스키마 3 접수를 활성화하세요. 로컬에서는 자동 활성화됩니다. `rebut profile list --with-pin`은 `x-rebut-profile-pin: 1` 헤더로 핀을 요청합니다. 기존 목록 형식은 유지되며 핀이 없는 경우 자동 하향 없이 수집이 실패합니다. 스키마 3 접수 이후 신규 접수를 중단하더라도 조회 및 재개를 지원하는 백엔드를 유지하세요. 호환 기간의 신규 레거시 요청에는 `profile_pin: null`이 기록됩니다. Worker의 `REBUT_REQUIRE_PROFILE_PIN=true` 또는 로컬의 `rebut set require-profile-pin true`로 기존 ID 확인 후 신규 레거시 접수를 차단할 수 있습니다.
 
 로컬 수집은 프로필 저장소를 초기화할 수 있습니다. schema 1의 해시 순서에는 provider가 없으며 기존 값 그대로입니다.

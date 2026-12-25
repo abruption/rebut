@@ -7,6 +7,8 @@ import {
   safeProfileError,
   type ProfileRecord,
 } from "../src/client/profiles.js";
+import { PROFILE_PIN_HEADER } from "../src/contracts.js";
+import { makeProfilePin } from "../src/profile-pin.js";
 
 const profile = {
   model: "gpt-6-astra",
@@ -204,6 +206,35 @@ describe("remote profile client", () => {
     });
     expect(f.requests.map((request) => request.path)).toEqual(["/v2/profiles", "/profiles"]);
     expect(f.deps.loadReviewToken).toHaveBeenCalledTimes(1);
+  });
+  it("reports a missing capability when a pin is requested from an older Worker", async () => {
+    const f = await fixture(true);
+    await expect(profileCommand(["list", "--with-pin"], f.deps)).rejects.toThrow(
+      "Profile pin support is required",
+    );
+    expect(f.requests.map((request) => request.path)).toEqual([
+      "/v2/profiles", "/profiles",
+    ]);
+    expect(f.deps.loadAdminToken).not.toHaveBeenCalled();
+  });
+  it("renders locally selected profile pins only when requested", async () => {
+    const enabled = { id: "astra-medium", revision: 0, enabled: true, profile };
+    const disabled = { id: "disabled", revision: 3, enabled: false };
+    const registry = {
+      list: async () => [enabled, disabled],
+    } as unknown as import("../src/profiles.js").ProfileRegistry;
+    expect(await profileCommand(["list"], { registry })).toEqual({
+      profiles: [enabled, disabled],
+    });
+    expect(await profileCommand(["list", "--with-pin"], { registry })).toEqual({
+      profiles: [
+        {
+          ...enabled,
+          profile_pin: await makeProfilePin(enabled.id, enabled.revision, profile),
+        },
+        disabled,
+      ],
+    });
   });
   it("creates future models with exact explicit prices and uses admin authentication for snapshot and CAS", async () => {
     const f = await fixture();
@@ -527,6 +558,81 @@ describe("profile pagination", () => {
     next_cursor: string | null,
     generation = gen,
   ) => Response.json({ profiles, next_cursor, generation });
+
+  it("requests pins on every page and preserves validated pins", async () => {
+    const pinnedFirst = {
+      ...first,
+      profile_pin: await makeProfilePin(first.id, first.revision, profile),
+    };
+    const pinnedSecond = {
+      ...second,
+      profile_pin: await makeProfilePin(second.id, second.revision, profile),
+    };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(page([pinnedFirst], first.id))
+      .mockResolvedValueOnce(page([pinnedSecond], null));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(listProfiles(options, true)).resolves.toEqual([
+      pinnedFirst, pinnedSecond,
+    ]);
+    expect(fetcher.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get(PROFILE_PIN_HEADER),
+    )).toEqual(["1", "1"]);
+  });
+
+  it("negotiates the legacy fallback and permits missing pins from an older Worker", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("Not found", { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ profiles: [first] }));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(listProfiles(options, true)).resolves.toEqual([first]);
+    expect(fetcher.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get(PROFILE_PIN_HEADER),
+    )).toEqual(["1", "1"]);
+  });
+
+  it("rejects unsolicited pins on ordinary profile lists", async () => {
+    const pinned = {
+      ...first,
+      profile_pin: await makeProfilePin(first.id, first.revision, profile),
+    };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(page([pinned], null));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(listProfiles(options)).rejects.toThrow("Invalid profile service response");
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).has(PROFILE_PIN_HEADER)).toBe(false);
+  });
+
+  it.each([
+    { revision: 3 },
+    { revision: Number.MAX_SAFE_INTEGER + 1 },
+    { digest_version: 0 },
+    { digest: "A".repeat(64) },
+    { digest: "a".repeat(63) },
+    { extra: true },
+  ])("rejects an invalid negotiated pin (%o)", async (changes) => {
+    const pin = {
+      ...await makeProfilePin(first.id, first.revision, profile),
+      ...changes,
+    };
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        profiles: [{ ...first, profile_pin: pin }],
+        generation: gen,
+        next_cursor: null,
+      }),
+    ));
+    await expect(listProfiles(options, true)).rejects.toThrow("Invalid profile service response");
+  });
+
+  it("rejects pins on disabled records", async () => {
+    const pinned = {
+      ...first,
+      enabled: false,
+      profile_pin: await makeProfilePin(first.id, first.revision, profile),
+    };
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValueOnce(page([pinned], null)));
+    await expect(listProfiles(options, true)).rejects.toThrow("Invalid profile service response");
+  });
 
   it("follows an empty advancing page and uses the complete list for uniqueness and revisions", async () => {
     const fetcher = vi

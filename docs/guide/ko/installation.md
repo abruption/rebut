@@ -166,9 +166,9 @@ rebut review --strict-exit < /protected/path/gemini-001.bundle.json
 
 ### 두 프로필로 독립 리뷰하기
 
-Codex나 Claude Code에서 사용자가 API 비용이 드는 두 프로필 검토를 명시적으로 요청하면 `review_pair`를 사용하세요. 공급자 API를 호출한 요청마다 요금이 적용됩니다. `first`에는 수집한 스키마 2 번들 전체를 넣고, `second`에는 별도의 `request_id`와 두 번째 `profile`, 해당 프로필의 `provider`를 넣습니다. 예를 들어 `first`를 `astra-medium` / `openai`로 수집했다면 `second`에 `{"request_id":"review-002","profile":"claude-medium","provider":"anthropic"}`을 전달할 수 있습니다. 두 프로필의 실제 설정은 `rebut profile list`에서 확인합니다.
+사용자가 유료 리뷰 두 건을 명시적으로 선택하면 `review_pair`를 사용하세요. `rebut preset set cross-check astra-medium claude-medium`으로 조합을 저장하고 `rebut collect --preset cross-check ...`로 수집하세요. 수집된 `first` 전체를 `first`에, 두 번째 프로필의 `profile_pin`과 `input_sha256`이 포함된 `others[0]`을 `second`에 전달합니다. `rebut profile list --with-pin`으로 설정을 확인하세요.
 
-두 요청은 같은 검토 자료를 사용하고 각 공급자에 맞춰 입력 해시를 고정합니다. 각 요청에 예산과 동시 실행 한도가 적용되므로 한쪽만 접수될 수 있습니다. 로컬에서 병렬 리뷰를 쓰려면 `rebut set max-concurrent 2`를 실행하고 MCP 호스트를 다시 시작합니다. 기본 한도는 1이며, 로컬 한도가 2보다 작으면 두 요청을 전송하기 전에 거부합니다. 두 결과에는 각 요청 ID와 `has_review`가 표시됩니다. 본문이 하나면 `partial`, 둘 다 없으면 `incomplete`입니다. 두 요청이 모두 이미 완료됐고 본문을 다시 받을 수 없으면 `completed_without_review`입니다. 응답이 끊기면 같은 백엔드에서 원래 두 ID로 `review_status`를 조회한 뒤에 API 호출을 더 할지 판단합니다. 상태 조회로 결과 본문을 다시 받을 수 없습니다.
+스키마 3 쌍은 두 요청의 예산·동시 실행 용량을 함께 예약합니다. 백엔드는 스키마 3 그룹 접수를 지원해야 합니다. 명시적 스키마 2 쌍은 기존의 개별 호출 방식을 유지하므로 한쪽만 접수될 수 있습니다. 로컬에서 병렬 리뷰를 쓰려면 `rebut set max-concurrent 2`를 실행하고 MCP 호스트를 다시 시작합니다. 기본 한도는 1이며, 신규 쌍을 접수하려면 로컬 한도가 2 이상이어야 합니다. 두 결과에는 각 요청 ID와 `has_review`가 표시됩니다. 본문이 하나면 `partial`, 둘 다 없으면 `incomplete`입니다. 두 요청이 모두 이미 완료됐고 본문을 다시 받을 수 없으면 `completed_without_review`입니다. 응답이 끊기면 같은 백엔드에서 원래 두 ID로 `review_status`를 조회한 뒤에 API 호출을 더 할지 판단합니다. 상태 조회로 결과 본문을 다시 받을 수 없습니다.
 
 이 도구는 로컬과 Worker 모드의 Rebut 클라이언트에서 제공됩니다. 기존 Codex 등록은 `rebut setup --client codex --replace`로 갱신하고 호스트를 다시 시작하세요. Claude Code는 호스트를 다시 시작해 도구 목록을 갱신하세요. 로컬에서 서로 다른 공급자를 쓰려면 Rebut 프로세스가 두 키에 모두 접근할 수 있어야 합니다. 환경변수 방식의 호스트 등록은 기본적으로 선호 공급자의 변수만 전달합니다.
 

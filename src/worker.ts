@@ -145,7 +145,10 @@ export default {
         const reader = profileReadRoute
           ? await authenticate(request, authConfig.principals)
           : null;
-        return await profileApi(request, config, env.DB, isAdmin, !!reader);
+        return await profileApi(
+          request, config, env.DB, isAdmin, !!reader,
+          env.REBUT_PROFILE_PIN_ADMISSION === "true",
+        );
       }
       const principal = await authenticate(request, authConfig.principals);
       if (!principal)

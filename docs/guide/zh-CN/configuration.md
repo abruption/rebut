@@ -142,7 +142,9 @@ Worker 上请先部署新代码并应用 D1 迁移 `0003_budget_cycle.sql`，再
 | diff / 要求       | 100,000 / 16,000 字符 |
 | 传输封套          | 160,000 字节          |
 
-SHA-256 对脱敏后的 `{schema_version,provider,task_kind,requirements,files,diff}` 使用 JavaScript 紧凑 JSON 序列化得到的 UTF-8 字节，文件键顺序为 `{path,start_line,content}`。输入模式 1 省略 `provider`。选用扩展输出时，在末尾添加 `result_format`，键顺序为 `{version,criterion_ids}`，基准 ID 按原数组顺序保留。请求 ID 和配置档不纳入哈希。输入 `schema_version` 和输出 `result_format.version` 是两个独立的字段。 参见[完整模式](../../../src/contracts.ts)。
+对于输入模式 1 和 2，SHA-256 对脱敏后的 `{schema_version,provider,task_kind,requirements,files,diff}` 使用 JavaScript 紧凑 JSON 序列化得到的 UTF-8 字节，文件键顺序为 `{path,start_line,content}`。输入模式 1 省略 `provider`。选用扩展输出时，在末尾添加 `result_format`，键顺序为 `{version,criterion_ids}`，基准 ID 按原数组顺序保留。请求 ID 和配置档不纳入哈希。输入 `schema_version` 和输出 `result_format.version` 是两个独立的字段。 参见[完整模式](../../../src/contracts.ts)。
+
+模式 3 在 `provider` 后添加 `profile` 和 `profile_pin`（键顺序为 `revision,digest_version,digest`）。选用 `gemini_background:true` 时将其放在 `task_kind` 前。摘要版本 1 为以下顺序的紧凑 UTF-8 JSON 的 SHA-256：`domain:"rebut-profile-v1",id,provider,model,reasoning,maxOutputTokens,inputMicrousdPerMillion,outputMicrousdPerMillion,priceVersion`。省略供应商时规范化为 `openai`，省略推理级别时规范化为 `null`。修订号单独记录。
 
 下面是输入模式 2 使用原有输出的示例。
 
@@ -155,10 +157,10 @@ SHA-256 对脱敏后的 `{schema_version,provider,task_kind,requirements,files,d
 | CLI 和后端 | 支持的输出 |
 | --- | --- |
 | v0.5.0 CLI 与兼容的本地运行时或 Worker | 原有输出 |
-| 已更新的 CLI 与 v0.5.0 Worker | 默认值或 `--output-schema 1` |
+| 已更新的 CLI 与 v0.5.0 Worker (`--bundle-schema 2`) | 默认值或 `--output-schema 1` |
 | 已更新的 CLI 与支持扩展输出的本地运行时或 Worker | 原有输出，或使用 `--criterion-id ID` 选择扩展输出 |
 
-收集时固定配置档 ID 和供应商。后端在首次预留预算前从当前配置档读取模型、推理级别和费率。已记录的请求会返回原 ID 的元数据。
+`rebut collect` 默认采用输入模式 3，固定配置档 ID、供应商、修订号以及执行与费率设置的版本化摘要。后端在接收前解析一次配置档，并使用该快照执行及记账。修订号或摘要不同会在读取密钥或预留预算前返回 `profile_mismatch`。即使设置相同，修订号变化也属于不匹配。如果可能发生并发提交，请先在同一后端使用原 ID 查询 `review_status`，检查并确认变更，消除不确定性后重新收集。已接收的请求返回保存的元数据。
 
 在 shell 自动化中，`rebut review --strict-exit` 仅在返回指定格式的已完成审查正文时以状态码 0 退出。重复请求若只返回 `completed` 元数据，则以非零状态码退出。标准输出的 JSON 格式保持不变。结果不确定时，请查看 JSON 状态并使用原请求 ID 查询。
 
@@ -179,6 +181,8 @@ Claude 使用 standard tier/global geo 的 Messages API，无工具或提示缓�
 
 API 费用及信用额资格见 [Claude Console 计费说明](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage)，不要混淆 Rebut API 调用与 Claude Code 订阅用量。
 
-新 schema 2 材料固定供应商并将其纳入哈希。收集时读取所选后端的配置档元数据，因此 Worker 需要接入令牌。首次提交若配置档供应商已改变，会在读取密钥/预留前返回 `provider_mismatch`。旧 schema 1 的新请求仅允许 OpenAI，已提交 ID 仍用原材料查询元数据。确认供应商变化后再收集新材料。
+输入模式 2 将供应商纳入哈希。仅在明确需要旧版兼容时使用 `collect --bundle-schema 2`。开发脚本 `npm run collect` 也生成旧版审查包。Worker 收集需要接入令牌。供应商发生变化会在读取密钥或预留预算前返回 `provider_mismatch`。旧模式 1 的新请求仅支持 OpenAI，已提交的 ID 仍可使用原审查包查询元数据。
+
+Worker 应先部署支持模式 3 的代码，再设置绑定 `REBUT_PROFILE_PIN_ADMISSION=true` 以公开固定信息并接收新模式 3 请求。本地模式自动启用。`rebut profile list --with-pin` 使用 `x-rebut-profile-pin: 1` 请求头。旧列表保持原格式，缺少固定信息时收集失败且不会自动降级。一旦接收模式 3 请求，即使停止新请求也须保留支持恢复和继续执行的后端。兼容期间，新旧版请求记录 `profile_pin: null`。Worker 的 `REBUT_REQUIRE_PROFILE_PIN=true` 或本地的 `rebut set require-profile-pin true` 会在检查既有 ID 后拒绝新的未固定请求。
 
 本地收集可能初始化配置档存储。schema 1 哈希省略 provider，保持原顺序。

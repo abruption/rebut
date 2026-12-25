@@ -4,6 +4,7 @@ export const MAX_INPUT_BYTES = 128_000;
 export const ProviderSchema = z.enum(["openai", "anthropic", "gemini"]);
 export type Provider = z.infer<typeof ProviderSchema>;
 export const GEMINI_PROFILE_HEADER = "x-rebut-supports-gemini";
+export const PROFILE_PIN_HEADER = "x-rebut-profile-pin";
 
 export function defaultReviewProfile(provider?: Provider): string | undefined {
   if (provider === "gemini") return undefined;
@@ -26,20 +27,29 @@ export const ReviewResultFormatSchema = z.strictObject({
   criterion_ids: z.array(CriterionId).min(1).max(MAX_CRITERIA),
 });
 export type ReviewResultFormat = z.infer<typeof ReviewResultFormatSchema>;
+export const ProfilePinSchema = z.strictObject({
+  revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  digest_version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type ProfilePin = z.infer<typeof ProfilePinSchema>;
 export const ReviewInputSchema = z
   .strictObject({
     schema_version: z
-      .union([z.literal(1), z.literal(2)])
+      .union([z.literal(1), z.literal(2), z.literal(3)])
       .describe(
-        "Use 2 for new supplier-pinned bundles. Legacy 1 new requests are OpenAI only.",
+        "Use 3 for new profile-pinned bundles. Schema 2 pins only the supplier; legacy 1 is OpenAI only.",
       ),
     provider: ProviderSchema
       .optional()
       .describe(
-        "Required and hash-pinned for schema_version 2. Legacy schema 1 new requests are OpenAI only.",
+        "Required and hash-pinned for schemas 2 and 3. Legacy schema 1 new requests are OpenAI only.",
       ),
     request_id: SafeId.max(80),
     profile: SafeId.max(64),
+    profile_pin: ProfilePinSchema.optional().describe(
+      "Required and hash-pinned in schema 3. Omit in schemas 1 and 2.",
+    ),
     gemini_background: z.literal(true).optional().describe(
       "Explicit consent to Google server-side storage for this Carbon review. Requests that omit it use the existing execution path.",
     ),
@@ -61,7 +71,7 @@ export const ReviewInputSchema = z
     ),
   })
   .superRefine((value, ctx) => {
-    if (value.gemini_background && (value.schema_version !== 2 || value.provider !== "gemini"))
+    if (value.gemini_background && (value.schema_version === 1 || value.provider !== "gemini"))
       ctx.addIssue({
         code: "custom",
         path: ["gemini_background"],
@@ -74,7 +84,7 @@ export const ReviewInputSchema = z
         return label ? [{ id: label[1], text: label[2]!.trim() }] : [];
       });
       if (
-        value.schema_version !== 2 ||
+        value.schema_version === 1 ||
         new Set(ids).size !== ids.length ||
         ids.some((id) => {
           const matching = labels.filter((label) => label.id === id);
@@ -85,16 +95,22 @@ export const ReviewInputSchema = z
           code: "custom",
           path: ["result_format"],
           message:
-            "Review output version 2 requires input schema 2 and unique IDs with one matching nonempty ID: text line per criterion",
+            "Review output version 2 requires input schema 2 or 3 and unique IDs with one matching nonempty ID: text line per criterion",
         });
     }
     if (
-      (value.schema_version === 2 && value.provider === undefined) ||
+      (value.schema_version !== 1 && value.provider === undefined) ||
       (value.schema_version === 1 && value.provider !== undefined)
     )
       ctx.addIssue({
         code: "custom",
-        message: "Schema 2 requires provider; legacy schema 1 must omit it",
+        message: "Schemas 2 and 3 require provider; legacy schema 1 must omit it",
+      });
+    if ((value.schema_version === 3) !== (value.profile_pin !== undefined))
+      ctx.addIssue({
+        code: "custom",
+        path: ["profile_pin"],
+        message: "Schema 3 requires profile_pin; schemas 1 and 2 must omit it",
       });
     if (
       new TextEncoder().encode(JSON.stringify(value)).byteLength >
@@ -136,19 +152,19 @@ export type VerificationPrior = z.infer<typeof VerificationPriorSchema>;
 export const REVIEW_VERIFY_GUIDANCE =
   "Check selected prior hypotheses against a fresh frozen snapshot with OpenAI or Anthropic. This is a new paid review. Prior claims are caller-provided and unverified. Citation checks confirm submitted line ranges only. If delivery is uncertain, use review_status with the same verification request ID and backend.";
 export const ReviewVerifyInputSchema = z.strictObject({
-  bundle: ReviewInputSchema.describe("Use a fresh schema 2 code bundle with OpenAI or Anthropic and omit result_format."),
+  bundle: ReviewInputSchema.describe("Use a fresh schema 3 (or legacy schema 2) code bundle with OpenAI or Anthropic and omit result_format."),
   prior: VerificationPriorSchema,
   prior_context_sha256: Sha256Schema,
 }).superRefine((value, ctx) => {
   const { bundle, prior } = value;
   if (
-    bundle.schema_version !== 2 || bundle.task_kind !== "code" ||
+    bundle.schema_version === 1 || bundle.task_kind !== "code" ||
     bundle.provider === "gemini" || bundle.result_format
   )
     ctx.addIssue({
       code: "custom",
       path: ["bundle"],
-      message: "Verification requires a schema 2 OpenAI or Anthropic code bundle without result_format",
+      message: "Verification requires a schema 2 or 3 OpenAI or Anthropic code bundle without result_format",
     });
   if (bundle.request_id === prior.request_id)
     ctx.addIssue({
@@ -195,12 +211,24 @@ export async function inputHash(
     | "diff"
     | "result_format"
     | "gemini_background"
-  > & { provider?: Provider },
+  > & { provider?: Provider; profile?: string; profile_pin?: ProfilePin },
 ): Promise<string> {
+  const pin = input.schema_version === 3
+    ? ProfilePinSchema.parse(input.profile_pin)
+    : undefined;
+  if (pin && input.profile === undefined) throw new Error("Profile ID required");
   const bytes = new TextEncoder().encode(
     JSON.stringify({
       schema_version: input.schema_version,
-      ...(input.schema_version === 2 ? { provider: inputProvider(input) } : {}),
+      ...(input.schema_version !== 1 ? { provider: inputProvider(input) } : {}),
+      ...(pin ? {
+        profile: input.profile,
+        profile_pin: {
+          revision: pin.revision,
+          digest_version: pin.digest_version,
+          digest: pin.digest,
+        },
+      } : {}),
       ...(input.gemini_background ? { gemini_background: true } : {}),
       task_kind: input.task_kind,
       requirements: input.requirements,

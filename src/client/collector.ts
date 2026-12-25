@@ -8,6 +8,7 @@ import {
   type ReviewInput,
   type Provider,
   type ReviewResultFormat,
+  type ProfilePin,
 } from "../contracts.js";
 const forbidden =
   /^(?:\.git|node_modules|\.env(?:\..*)?|\.dev\.vars.*|\.config|.*\.(pem|key|p12|pfx|sqlite|db)|(?:credentials|secrets|id_rsa|id_ed25519)(?:\..*)?)$/i;
@@ -121,6 +122,7 @@ export async function collect(
   provider: Provider = "openai",
   resultFormat?: ReviewResultFormat,
   geminiBackground = false,
+  profilePin?: ProfilePin,
 ): Promise<ReviewInput> {
   if (files.length === 0 || files.length > 40 || requirements.length > 16000)
     throw new Error("Collection exceeds input limits");
@@ -143,8 +145,9 @@ export async function collect(
   )
     throw new ProtectedSourceError();
   const material = {
-    schema_version: 2 as const,
+    schema_version: (profilePin ? 3 : 2) as 2 | 3,
     provider,
+    ...(profilePin ? { profile, profile_pin: profilePin } : {}),
     ...(geminiBackground ? { gemini_background: true as const } : {}),
     task_kind: "code" as const,
     requirements: redact(requirements),

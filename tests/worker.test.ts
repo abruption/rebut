@@ -2,7 +2,8 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { encodeVerificationContext, GEMINI_PROFILE_HEADER, inputHash } from "../src/contracts.js";
+import { encodeVerificationContext, GEMINI_PROFILE_HEADER, PROFILE_PIN_HEADER, inputHash } from "../src/contracts.js";
+import { makeProfilePin } from "../src/profile-pin.js";
 import { Ledger } from "../src/ledger.js";
 let mf: Miniflare,
   calls = 0;
@@ -26,7 +27,7 @@ async function migrateLedgerAndProfiles(db: D1Database) {
     await db.prepare(statement).run();
 }
 
-function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
+function workerOptions(maxConcurrent = cfg.limits.maxConcurrent, pinAdmission = false, requirePin = false) {
   return convertV4MiniflareOptions({
       workers: [
         {
@@ -37,6 +38,8 @@ function workerOptions(maxConcurrent = cfg.limits.maxConcurrent) {
           d1Databases: ["DB"],
           bindings: {
             REBUT_CONFIG: JSON.stringify({ ...cfg, limits: { ...cfg.limits, maxConcurrent } }),
+            ...(pinAdmission ? { REBUT_PROFILE_PIN_ADMISSION: "true" } : {}),
+            ...(requirePin ? { REBUT_REQUIRE_PROFILE_PIN: "true" } : {}),
             AUTH_TOKENS: JSON.stringify({
               test: createHash("sha256").update(token).digest("hex"),
               other: createHash("sha256").update(otherToken).digest("hex"),
@@ -1390,3 +1393,68 @@ it("returns live verification without retaining prior context or the result in D
   expect(stored).not.toContain(prior.result_sha256);
   expect(calls).toBe(before + 1);
 });
+
+it("negotiates profile pins, rejects stale Worker admissions, and returns frozen metadata", async () => {
+  const worker = new Miniflare(workerOptions(2, true, true));
+  const before = calls;
+  try {
+    const db = await worker.getD1Database("DB");
+    await migrateLedgerAndProfiles(db);
+    const profiles = await worker.dispatchFetch("http://127.0.0.1/profiles", {
+      headers: { Host: "127.0.0.1", Authorization: `Bearer ${token}`, [PROFILE_PIN_HEADER]: "1" },
+    });
+    expect(profiles.status).toBe(200);
+    const response = await profiles.json() as any;
+    const selected = response.profiles.find((p: any) => p.id === "luna-test");
+    const pin = await makeProfilePin("luna-test", 0, cfg.profiles["luna-test"]);
+    expect(selected.profile_pin).toEqual(pin);
+    const bundle = {
+      schema_version: 3 as const, provider: "openai" as const, profile: "luna-test",
+      profile_pin: pin, request_id: "worker-pin", task_kind: "code" as const,
+      requirements: "Synthetic profile pin", diff: "",
+      files: [{ path: "sample.ts", start_line: 1, content: "return 1;" }], input_sha256: "",
+    };
+    bundle.input_sha256 = await inputHash(bundle);
+    const tool = async (name: string, args: unknown) => {
+      const result = await decode(await rpc("tools/call", { name, arguments: args }, true, worker));
+      return JSON.parse(result.result.content[0].text);
+    };
+    const { profile_pin: _pin, ...common } = bundle;
+    const legacy = { ...common, schema_version: 2 as const, request_id: "worker-pin-legacy" };
+    legacy.input_sha256 = await inputHash(legacy);
+    expect(await tool("review", legacy)).toMatchObject({ status: "profile_pin_required" });
+    const changed = await worker.dispatchFetch("http://127.0.0.1/admin/profiles/luna-test", {
+      method: "PUT",
+      headers: { Host: "127.0.0.1", Authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: 0, profile: cfg.profiles["luna-test"] }),
+    });
+    expect(changed.status).toBe(200);
+    expect(await tool("review", bundle)).toMatchObject({ status: "profile_mismatch", digest_equal: true });
+    expect(await tool("review_status", { request_id: bundle.request_id })).toEqual({ status: "not_found" });
+    expect(calls).toBe(before);
+    bundle.profile_pin = { ...pin, revision: 1 };
+    bundle.input_sha256 = await inputHash(bundle);
+    expect(await tool("review", bundle)).toMatchObject({ status: "completed", profile_pin: bundle.profile_pin });
+    expect(await tool("review", bundle)).toMatchObject({ status: "completed", profile_pin: bundle.profile_pin, result_replay_available: false });
+    const verificationBundle = { ...bundle, request_id: "worker-pin-verify" };
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const prior = {
+      request_id: "prior-fixture",
+      requirements_sha256: hash(verificationBundle.requirements),
+      result_sha256: hash("synthetic prior"),
+      findings: [{ index: 4, title: "Fixture", explanation: "Recheck the result" }],
+    };
+    const verification = {
+      bundle: verificationBundle, prior, prior_context_sha256: hash(encodeVerificationContext(prior)),
+    };
+    expect(await tool("review_verify", verification)).toMatchObject({
+      status: "completed", profile_pin: bundle.profile_pin, verification_schema_version: 1,
+    });
+    expect(await tool("review_verify", verification)).toMatchObject({
+      status: "completed", profile_pin: bundle.profile_pin, result_replay_available: false,
+    });
+    expect(calls).toBe(before + 2);
+  } finally {
+    await worker.dispose();
+  }
+}, 20000);

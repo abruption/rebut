@@ -1,26 +1,35 @@
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   inputHash,
   ReviewInputSchema,
   type ReviewInput,
 } from "../contracts.js";
+import {
+  expandReviewMany,
+  ReviewerSchema,
+  validReviewerPin,
+  type ReviewMany,
+} from "../review-many.js";
 
-const ReviewPairSchema = z.strictObject({
-  first: ReviewInputSchema.describe(
-    "An unchanged schema version 2 bundle from rebut collect.",
-  ),
-  second: z
-    .strictObject({
-      request_id: ReviewInputSchema.shape.request_id,
-      profile: ReviewInputSchema.shape.profile,
-      provider: ReviewInputSchema.shape.provider.unwrap(),
-      gemini_background: ReviewInputSchema.shape.gemini_background,
-    })
-    .describe(
-      "Explicit second reviewer. Rebut copies the first bundle's evidence and computes a supplier-pinned hash.",
+const ReviewPairSchema = z
+  .strictObject({
+    first: ReviewInputSchema.describe(
+      "An unchanged schema version 2 or 3 bundle from rebut collect.",
     ),
-});
+    second: ReviewerSchema.describe(
+      "Explicit second reviewer. Schema version 3 requires its own profile_pin and input_sha256; for schema version 2, Rebut computes the second input hash.",
+    ),
+  })
+  .superRefine(({ first, second }, ctx) => {
+    if (!validReviewerPin(first, second))
+      ctx.addIssue({
+        code: "custom",
+        path: ["second"],
+        message:
+          "A schema version 3 second reviewer requires profile_pin and input_sha256. Omit both for schema version 2.",
+      });
+  });
 
 type ReviewResult = {
   isError?: boolean;
@@ -41,15 +50,52 @@ export function registerReviewPair(
     signal: AbortSignal,
   ) => Promise<ReviewResult>,
   localMaxConcurrent?: number,
+  callReviewMany?: (
+    input: ReviewMany,
+    signal: AbortSignal,
+  ) => Promise<CallToolResult>,
 ) {
   server.registerTool(
     "review_pair",
     {
       description:
-        "Use only when the user explicitly opts in to two paid reviews with distinct profiles. Dispatches through the active backend in parallel and shares its budget and concurrency limits. Keep both request IDs. After a lost response, call review_status for each original ID on this backend. Never start replacement paid requests automatically.",
+        "Use only when the user explicitly opts in to two paid reviews with distinct profiles. Dispatches through the active backend in parallel and shares its budget and concurrency limits. Schema version 3 pairs are admitted as one review_many group. Keep both request IDs. After a lost response, call review_status for each original ID on this backend. Never start replacement paid requests automatically.",
       inputSchema: ReviewPairSchema,
     },
     async ({ first, second }, extra) => {
+      if (first.schema_version === 3) {
+        const group = { first, others: [second] };
+        const expanded = await expandReviewMany(group);
+        if (expanded.status !== "valid")
+          return toolResult({ status: expanded.status }, true);
+        if (!callReviewMany)
+          return toolResult(
+            {
+              status: "profile_pin_unsupported",
+              message:
+                "The active backend must support profile-pinned review_many for schema version 3 pairs.",
+            },
+            true,
+          );
+        const signal = extra.mcpReq.signal;
+        if (signal.aborted)
+          return toolResult(
+            { status: "review_pair_cancelled_before_dispatch" },
+            true,
+          );
+        try {
+          return await callReviewMany(group, signal);
+        } catch {
+          return toolResult(
+            {
+              status: "request_failed",
+              message:
+                "Check review_status for every original request ID before any further paid invocation.",
+            },
+            true,
+          );
+        }
+      }
       if (
         first.schema_version !== 2 ||
         first.request_id === second.request_id ||
