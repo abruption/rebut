@@ -310,7 +310,7 @@ export async function localMcpServer(
   } catch {
     unavailable = hasPreference;
   }
-  const server = new McpServer({ name: "rebut-mcp", version: "0.8.5" });
+  const server = new McpServer({ name: "rebut-mcp", version: "0.9.0" });
   const singleReview = async (
     handler: typeof runtime.review,
     input: unknown,
